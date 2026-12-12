@@ -7,8 +7,9 @@ change to BuildFrame is a real regression risk. This diffs the current
 """
 import re
 import subprocess
+from pathlib import Path
 
-EXE = r"C:\code\chat-records\mouse-tray\native\build\mouse-tray.exe"
+EXE = str(Path(__file__).resolve().parents[1] / "native" / "build" / "mouse-tray.exe")
 CLIENT_ID = 0x0A
 HIDPP_LONG = 0x11
 

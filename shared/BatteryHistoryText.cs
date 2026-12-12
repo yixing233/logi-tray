@@ -1,18 +1,9 @@
 using System;
 
-namespace MouseBatteryTray;
+namespace BatteryTray.Shared;
 
 /// <summary>
-/// 「休眠前最后一次电量」小字的文案与判定。
-///
-/// 为什么单独抽成一个文件：完整版、轻量版、多品牌版三个版本都要说同一句话。
-/// 文案一旦各写一份，改一处忘一处，三个版本对同一件事的说法就会漂移
-/// （时间档位、标点、间隔符全会慢慢分叉）。这里只放纯字符串换算与纯布尔判定，
-/// 不碰任何文件、不碰任何 UI 类型 —— 因此 wpf（WPF）、lite（WinForms）、
-/// multi（两者都开）都能原样编译，也便于用合成数据离线断言。
-///
-/// 与 multi 的关系：multi 的 <c>BatteryHistory</c> 仍然保留同名方法，
-/// 但那两个方法现在只是转发到这里，保证三版输出必然一致。
+/// 休眠设备上次电量的文案与有效期判定；纯逻辑，可离线自检。
 /// </summary>
 public static class BatteryHistoryText
 {
@@ -57,14 +48,7 @@ public static class BatteryHistoryText
     ///   * 时间还在 <see cref="MaxAgeDays"/> 有效期之内 —— 半个月前的读数
     ///     报出来只会让人以为「现在还有这么多电」。
     ///
-    /// 判定只看「本轮有没有读数」，**刻意不要求「当前被判定为离线」**：
-    /// 完整版/轻量版的 StaleGrace 抖动容忍窗口内，设备刚睡着的那 5 分钟里
-    /// <c>IsConnected</c> 仍是 true 而 <c>Percent</c> 已经是 -1。
-    /// 若拿 IsConnected 当条件，这段窗口里卡片会显示「--%」却不给任何解释 ——
-    /// 而「刚睡着」正是用户最想看睡前电量的时刻。
-    ///
-    /// 收成纯原始类型是为了能被 <c>multishot</c> 直接断言：
-    /// 测试宿主只引用多品牌版，拿不到 <see cref="BatterySnapshot"/>。
+    /// 判定使用原始读数与记录时间，便于离屏渲染宿主直接断言。
     /// </summary>
     public static bool HasLastKnown(int percent, int lastKnownPercent, DateTime? lastKnownAt)
         => percent < 0
@@ -75,8 +59,7 @@ public static class BatteryHistoryText
     /// <summary>
     /// 读不到读数时第二行该显示什么。无话可说时返回<b>空串</b> —— 绝不能编。
     ///
-    /// 单独抽出来是为了让「显示哪一行」这个判断本身也能被离线断言，
-    /// 而不只是文案；完整版与轻量版都直接调它，省得两边各写一次三目运算。
+    /// 单独抽出来是为了让「显示哪一行」这个判断本身也能被离线断言。
     /// 这里返回空串而不是「电量等级 · 已休眠」这类兜底：设备都没应答了，
     /// 再报一个「电量等级」只会让人以为那是刚读到的状态。
     /// </summary>

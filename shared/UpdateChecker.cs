@@ -5,24 +5,12 @@ using System.Net.Http;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
-namespace MouseBatteryTray;
+namespace BatteryTray.Shared;
 
 /// <summary>
-/// 检查更新：查询 GitHub 上的最新发布，并判断**本版本自己**是否有新包。
-///
-/// 为什么不能直接拿 release 的 tag 和本程序版本比较：
-/// 三个版本（完整版 / 轻量版 / 多品牌版）刻意使用**各自独立**的版本号，
-/// 一次发布里它们的资产版本号往往互不相同（例如 tag 是 v1.4.0，而资产分别是
-/// logi-tray-v1.2.1-setup.exe / logi-tray-lite-v1.2.0-setup.exe / multi-tray-v1.2.0-setup.exe）。
-/// 若拿 tag 比较，1.4.0 永远大于 1.2.0，于是用户从该 release 下载到的包
-/// 点「检查更新」仍会被告知有新版本，点「是」又下载到同一个包 —— 无限提示。
-///
-/// 因此这里改为：解析最新发布的资产列表，**按本版自己的资产名前缀**
-/// （<see cref="AppIdentity.Name"/>，即 logi-tray / logi-tray-lite / multi-tray）
-/// 取出属于本版的版本号，再用它和本程序版本比较。
-///
-/// 刻意不用 REST API（api.github.com）：它对未认证 IP 限 60 次/小时，很容易 403。
-/// 全部走网页：先从 releases/latest 的 302 拿到 tag，再取该 tag 的资产列表片段。
+/// 检查更新：从 GitHub 最新发布中选择 battery-tray 安装包。
+/// 按完整资产名解析版本，忽略旧 multi-tray 及其它包。
+/// 仓库仍使用现有的 yixing233/logi-tray 地址。
 /// </summary>
 public static class UpdateChecker
 {
@@ -40,7 +28,7 @@ public static class UpdateChecker
     internal static string BaseUrl { get; set; } = RepoUrl;
 
     /// <summary>
-    /// 发布资产名：形如 multi-tray-v1.2.0-setup.exe。
+    /// 发布资产名：形如 battery-tray-v1.2.0-setup.exe。
     ///
     /// 从 v1.7 起分发包改成 Inno Setup 编译出来的安装程序（.exe），不再是 zip。
     /// 打包脚本也只产出这一种，因此这里只认 -setup.exe：老发布上残留的 .zip
@@ -58,7 +46,7 @@ public static class UpdateChecker
         /// <summary>本版对应的资产版本号（如 1.2.0）；该发布未包含本版资产时为 null。</summary>
         public string? AssetVersion { get; init; }
 
-        /// <summary>本版对应的资产文件名（如 multi-tray-v1.2.0-setup.exe）。</summary>
+        /// <summary>本版对应的资产文件名（如 battery-tray-v1.2.0-setup.exe）。</summary>
         public string? AssetName { get; init; }
 
         /// <summary>
@@ -172,8 +160,7 @@ public static class UpdateChecker
     /// <summary>
     /// 在资产名里找属于 <paramref name="assetPrefix"/> 那一版的版本号。
     ///
-    /// 必须整名匹配（形如 {prefix}-v1.2.3-setup.exe），否则完整版的 logi-tray 会命中
-    /// 轻量版的 logi-tray-lite-v1.2.0-setup.exe，反过来把新版判成旧版。
+    /// 必须整名匹配（形如 {prefix}-v1.2.3-setup.exe），避免其它包前缀混入。
     /// </summary>
     public static string? ParseAssetVersion(IEnumerable<string>? assetNames, string? assetPrefix)
     {

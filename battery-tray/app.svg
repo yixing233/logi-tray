@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <clipPath id="ic1_inner">
+      <rect x="104" y="104" width="304" height="304" rx="60"/>
+    </clipPath>
+  </defs>
+  <!-- 纯色深墨蓝底座 -->
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="#0F172A"/>
+  <!-- 两个纯平几何块面之间的缝隙自然构成居中闪电 -->
+  <g clip-path="url(#ic1_inner)">
+    <path d="M104 104H270L162 282H236L188 408H104V104Z" fill="#10B981"/>
+    <path d="M324 104H408V408H242L350 230H276L324 104Z" fill="#F8FAFC"/>
+  </g>
+</svg>

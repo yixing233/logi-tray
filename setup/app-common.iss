@@ -1,22 +1,14 @@
 ; ============================================================================
-;  logi-tray 安装工程 · 三个版本共用的主体
+;  battery-tray 安装工程主体
 ; ============================================================================
-;  本文件不能单独编译，它被三个入口脚本 include：
-;      setup\logi-tray.iss        完整版   logi-tray
-;      setup\logi-tray-lite.iss   轻量版   logi-tray-lite
-;      setup\multi-tray.iss       多品牌版 multi-tray
-;
-;  为什么拆成「共用主体 + 三个入口」：
-;    三个版本的安装行为（部署目录、快捷方式、卸载清理、托盘常驻、.NET 检测）
-;    必须完全一致，否则用户遇到的问题会因版本而异。这份逻辑只写一遍，
-;    入口脚本只负责声明「我是谁、装哪个 exe、用哪个图标」。
+;  由 setup\battery-tray.iss include，保留 multi-tray 的升级兼容性。
 ;
 ;  打包入口：tools\package_release.py（先 dotnet build，再调用 ISCC 编译本工程）。
-;  手工编译：ISCC.exe /DRepoRoot=... /DAppSourceDir=... setup\logi-tray.iss
+;  手工编译：ISCC.exe /DRepoRoot=... /DAppSourceDir=... setup\battery-tray.iss
 ; ============================================================================
 
 #ifndef AppName
-  #error 必须由入口脚本定义 AppName（logi-tray / logi-tray-lite / multi-tray）
+  #error 必须由入口脚本定义 AppName
 #endif
 #ifndef AppVersion
   #error 必须由入口脚本定义 AppVersion
@@ -37,14 +29,13 @@
   #define AppTitle AppName
 #endif
 
-; 三个版本刻意使用不同的 AppId，从而可以同时安装、同时运行、各自独立卸载。
-; AppId 一旦发布就不能再改：Inno 靠它识别「这是同一个程序的另一个版本」。
+; AppInstallId 保持旧值，显示名称和程序文件名使用 battery-tray。
 #define AppPublisher "yixing233"
 #define AppUrl       "https://github.com/yixing233/logi-tray"
 #define AppExeName   AppName + ".exe"
 
 [Setup]
-AppId={#AppName}
+AppId={#AppInstallId}
 AppName={#AppTitle}
 AppVersion={#AppVersion}
 AppVerName={#AppTitle} {#AppVersion}
@@ -61,6 +52,7 @@ VersionInfoDescription={#AppTitle}
 ; ---- 装到当前用户目录，全程不弹 UAC ----
 DefaultDirName={localappdata}\Programs\{#AppName}
 DefaultGroupName={#AppTitle}
+UsePreviousGroup=no
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 UsePreviousAppDir=yes
@@ -124,6 +116,16 @@ Name: "{autodesktop}\{#AppTitle}"; Filename: "{app}\{#AppExeName}"; WorkingDir: 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppTitle}}"; Flags: nowait postinstall skipifsilent
 
+[InstallDelete]
+Type: files; Name: "{app}\multi-tray.exe"
+Type: files; Name: "{app}\multi-tray.dll"
+Type: files; Name: "{app}\multi-tray.deps.json"
+Type: files; Name: "{app}\multi-tray.runtimeconfig.json"
+Type: files; Name: "{app}\multi-tray.pdb"
+Type: files; Name: "{userdesktop}\multi-tray.lnk"
+Type: files; Name: "{userprograms}\multi-tray.lnk"
+Type: filesandordirs; Name: "{userprograms}\multi-tray"
+
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
 
@@ -144,6 +146,7 @@ const
 
 var
   NetVersion: String;
+  LegacyAutostart: Boolean;
 
 { -------------------------------------------------------------------------
   1. .NET 8 桌面运行时
@@ -191,11 +194,11 @@ end;
 { -------------------------------------------------------------------------
   2. 程序是否在运行
 
-  为什么不用 Inno 的 AppMutex：三个版本各有自己的互斥体名，而安装包在
+  安装包在
   程序「已经启动、但用户没退出」时最容易撞上文件占用。直接问系统有没有
   这个 exe 的进程更简单，也与语言区域无关（只看进程名，不看本地化输出）。
   ------------------------------------------------------------------------- }
-function IsAppRunning(): Boolean;
+function IsNamedAppRunning(const ExeName: String): Boolean;
 var
   ResultCode: Integer;
   Lines: TArrayOfString;
@@ -207,7 +210,7 @@ begin
   { tasklist 带 /NH（不要表头）并把结果写到临时文件，再判断文件里有没有
     我们的进程名。这样可以完全避开各语言版本的表头文字差异。 }
   Exec(ExpandConstant('{cmd}'),
-       '/c tasklist /FI "IMAGENAME eq {#AppExeName}" /NH > "' + OutFile + '"',
+       '/c tasklist /FI "IMAGENAME eq ' + ExeName + '" /NH > "' + OutFile + '"',
        '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 
   if not LoadStringsFromFile(OutFile, Lines) then
@@ -216,14 +219,19 @@ begin
   { 没有匹配进程时 tasklist 输出一行「信息: 没有运行的任务...」，
     因此不能只看行数，必须看行里是否真的出现进程名。 }
   Result := (GetArrayLength(Lines) > 0)
-            and (Pos(Lowercase('{#AppExeName}'), Lowercase(Lines[0])) > 0);
+            and (Pos(Lowercase(ExeName), Lowercase(Lines[0])) > 0);
+end;
+
+function IsAppRunning(): Boolean;
+begin
+  Result := IsNamedAppRunning('{#AppExeName}');
 end;
 
 procedure EnsureAppNotRunning();
 var
   ResultCode: Integer;
 begin
-  if not IsAppRunning() then
+  if not IsAppRunning() and not IsNamedAppRunning('multi-tray.exe') then
     Exit;
 
   if MsgBox(FmtMessage(ExpandConstant('{cm:AppRunningBody}'), ['{#AppTitle}']),
@@ -232,11 +240,13 @@ begin
 
   Exec(ExpandConstant('{cmd}'), '/c taskkill /F /IM "{#AppExeName}" >nul 2>nul',
        '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{cmd}'), '/c taskkill /F /IM "multi-tray.exe" >nul 2>nul',
+       '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 
   { 进程退出后文件句柄才释放；立刻复制文件仍可能撞上占用 }
   Sleep(900);
 
-  if IsAppRunning() then
+  if IsAppRunning() or IsNamedAppRunning('multi-tray.exe') then
   begin
     MsgBox(FmtMessage(ExpandConstant('{cm:KillFailedBody}'), ['{#AppTitle}']),
            mbError, MB_OK);
@@ -260,6 +270,8 @@ begin
     RegWriteStringValue(HKCU, RunKey, '{#AppName}', Cmd)
   else if RegValueExists(HKCU, RunKey, '{#AppName}') then
     RegDeleteValue(HKCU, RunKey, '{#AppName}');
+  if RegValueExists(HKCU, RunKey, 'multi-tray') then
+    RegDeleteValue(HKCU, RunKey, 'multi-tray');
 end;
 
 { -------------------------------------------------------------------------
@@ -321,6 +333,7 @@ var
   Answer: Integer;
 begin
   Result := True;
+  LegacyAutostart := RegValueExists(HKCU, RunKey, 'multi-tray');
 
   NetVersion := DetectNet8DesktopRuntime();
   if NetVersion = '' then
@@ -331,6 +344,12 @@ begin
       ShellExec('open', DotNetDesktopUrl, '', '', SW_SHOWNORMAL, ewNoWait, Answer);
     Result := False;
   end;
+end;
+
+procedure InitializeWizard();
+begin
+  if LegacyAutostart then
+    WizardSelectTasks('autostart');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

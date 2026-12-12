@@ -1,7 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 
-namespace MouseBatteryTray;
+namespace BatteryTray.Shared;
 
 public static class UnmanagedMethods
 {

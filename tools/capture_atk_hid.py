@@ -23,12 +23,13 @@ import json
 import os
 import socket
 import subprocess
+from pathlib import Path
 import threading
 import time
 
 CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 PROFILE = os.path.join(os.environ["TEMP"], "atk_capture_profile")
-LOG = r"C:\code\chat-records\mouse-tray\tools\_atk_hid_log.jsonl"
+LOG = str(Path(__file__).resolve().parent / "_atk_hid_log.jsonl")
 PORT_HTTP = 8791
 PORT_CDP = 9223
 TARGET = "https://hub.atk.pro/"

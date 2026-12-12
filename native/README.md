@@ -1,6 +1,6 @@
 # Native HID++ reader
 
-The desktop tray interface is the WPF application in `wpf/`. This native executable is its HID++ helper: `BatteryService` invokes `mouse-tray.exe --once` and parses the device name, battery percentage, and charging state from stdout.
+The desktop tray interface is the WPF application in `battery-tray/`. This native executable is its HID++ helper: `LogitechProvider` invokes `mouse-tray.exe --once` and parses the device name, battery percentage, and charging state from stdout.
 
 The reader dynamically enumerates Logitech HID devices and tries **every** battery feature, in order of information quality, taking the first that answers:
 
@@ -29,9 +29,9 @@ cd native
 build.bat
 ```
 
-The executable is written to `native/build/mouse-tray.exe`. Both app editions copy
-it into their output at build time; the WPF project previously relied on a manual,
-stale copy, which meant rebuilt readers did not reach the shipped package.
+The executable is written to `native/build/mouse-tray.exe`. The battery-tray
+project copies it into the application output at build time, and the packaging
+script verifies it before compiling the installer.
 
 ## Commands
 

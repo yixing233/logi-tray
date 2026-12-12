@@ -1,7 +1,7 @@
 using System;
 using Microsoft.Win32;
 
-namespace MouseBatteryTray;
+namespace BatteryTray.Shared;
 
 /// <summary>与界面框架无关的 RGB 颜色。</summary>
 public readonly record struct RgbColor(byte R, byte G, byte B)
@@ -10,11 +10,7 @@ public readonly record struct RgbColor(byte R, byte G, byte B)
 }
 
 /// <summary>
-/// 两版共用的配色与主题判定。
-///
-/// 这里刻意不依赖任何界面框架类型（只返回普通 RGB 与 bool），
-/// 因此 WPF 完整版与 WinForms 轻量版能共用同一套电量配色，
-/// 不会出现两个版本颜色不一致的问题。
+/// 托盘与设备卡片共用的配色与系统主题判定，返回普通 RGB 与 bool。
 /// </summary>
 public static class AppPalette
 {

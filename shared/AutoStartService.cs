@@ -3,7 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using Microsoft.Win32;
 
-namespace MouseBatteryTray;
+namespace BatteryTray.Shared;
 
 /// <summary>
 /// 开机自启动管理：通过 HKCU\Software\Microsoft\Windows\CurrentVersion\Run 写入/移除
@@ -13,7 +13,7 @@ public static class AutoStartService
 {
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
-    /// <summary>自启项名称随应用身份变化，两版互不覆盖。</summary>
+    /// <summary>当前应用的自启项名称。</summary>
     private static string ValueName => AppIdentity.AutoStartValueName;
 
     /// <summary>当前可执行文件的完整路径（优先使用真实进程路径，回退到基目录拼接）。</summary>
@@ -98,6 +98,19 @@ public static class AutoStartService
 
     /// <summary>按需同步启动项状态，使其与配置保持一致。</summary>
     public static bool Apply(bool enabled) => enabled ? Enable() : Disable();
+
+    /// <summary>旧版已启用自启时，改为指向当前程序；新设置显式关闭时清理旧项。</summary>
+    public static void MigrateLegacyEntry(bool configuredEnabled, bool configFileExisted)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RunKey, true);
+            if (key?.GetValue(AppIdentity.LegacyName) == null) return;
+            bool enabled = configFileExisted ? configuredEnabled : true;
+            if (Apply(enabled)) key.DeleteValue(AppIdentity.LegacyName, false);
+        }
+        catch { }
+    }
 
     /// <summary>
     /// 首次运行时（尚无配置文件）采用注册表现状，避免安装脚本写入的自启项被误删；

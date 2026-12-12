@@ -3,8 +3,7 @@
 Background: editing files with
     (Get-Content -Raw $f) -replace ... | Set-Content $f
 decodes UTF-8 bytes as GBK and re-encodes them, turning Chinese comments into
-mojibake. That is how both .csproj files and lite/DetailsForm.cs were damaged
-earlier.
+mojibake. The scanner checks current sources and newly added files.
 
 Two details matter for this scanner to be trustworthy:
 
@@ -55,11 +54,13 @@ def self_test():
 
 
 def main():
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     self_test()
 
-    files = subprocess.run(["git", "ls-files"], cwd=REPO,
-                           capture_output=True, text=True).stdout.split()
-    targets = [f for f in files
+    files = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+                           cwd=REPO, capture_output=True, encoding="utf-8").stdout.split("\0")
+    targets = [f for f in dict.fromkeys(files)
                if f.endswith(TEXT_EXT) and f.replace("/", os.sep) != SELF]
 
     print(f"自检通过 ✓  扫描 {len(targets)} 个受版本控制的文本文件\n")

@@ -1,0 +1,127 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <SolidColorBrush x:Key="ThemeAccent" Color="#087D60"/>
+    <SolidColorBrush x:Key="ThemeAccentTint" Color="#E3F3EB"/>
+    <SolidColorBrush x:Key="ThemeAccentForeground" Color="White"/>
+    <SolidColorBrush x:Key="ThemeCritical" Color="#BF6044"/>
+    <SolidColorBrush x:Key="ThemeTextPrimary" Color="#18342E"/>
+    <SolidColorBrush x:Key="ThemeTextSecondary" Color="#526B64"/>
+    <SolidColorBrush x:Key="ThemeTextFaint" Color="#6A8179"/>
+    <SolidColorBrush x:Key="ThemeCardBackground" Color="White"/>
+    <SolidColorBrush x:Key="ThemeCardBorder" Color="#DEE8E2"/>
+    <SolidColorBrush x:Key="ThemeSliderTrackBackground" Color="#E3ECE6"/>
+    <SolidColorBrush x:Key="ThemeTogglePillBackground" Color="#CEDBD3"/>
+    <SolidColorBrush x:Key="ThemeButtonSecondaryBackground" Color="Transparent"/>
+    <SolidColorBrush x:Key="ThemeButtonSecondaryForeground" Color="#526B64"/>
+    <SolidColorBrush x:Key="ThemeButtonSecondaryHoverBackground" Color="#E6EEE8"/>
+    <SolidColorBrush x:Key="ThemeButtonSecondaryHoverForeground" Color="#18342E"/>
+    <Style x:Key="KeyboardFocus" TargetType="Control">
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Control">
+            <Border CornerRadius="8" BorderBrush="{DynamicResource ThemeAccent}" BorderThickness="2" Margin="-3"/>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="FluentSecondaryButtonStyle" TargetType="Button">
+        <Setter Property="OverridesDefaultStyle" Value="True"/>
+        <Setter Property="SnapsToDevicePixels" Value="True"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocus}"/>
+        <Setter Property="Foreground" Value="{DynamicResource ThemeButtonSecondaryForeground}"/>
+        <Setter Property="Background" Value="{DynamicResource ThemeButtonSecondaryBackground}"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="FontWeight" Value="Medium"/>
+        <Setter Property="Padding" Value="14,6"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+            <Border x:Name="ButtonBorder" CornerRadius="8" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}">
+                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+            </Border>
+            <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ButtonBorder" Property="Background" Value="{DynamicResource ThemeButtonSecondaryHoverBackground}"/><Setter Property="Foreground" Value="{DynamicResource ThemeButtonSecondaryHoverForeground}"/></Trigger>
+                <Trigger Property="IsPressed" Value="True"><Setter TargetName="ButtonBorder" Property="Opacity" Value="0.7"/></Trigger>
+                <Trigger Property="IsEnabled" Value="False"><Setter TargetName="ButtonBorder" Property="Opacity" Value="0.45"/></Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="FluentPrimaryButtonStyle" TargetType="Button" BasedOn="{StaticResource FluentSecondaryButtonStyle}">
+        <Setter Property="Background" Value="{DynamicResource ThemeAccent}"/>
+        <Setter Property="Foreground" Value="{DynamicResource ThemeAccentForeground}"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+            <Border x:Name="ButtonBorder" CornerRadius="8" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/></Border>
+            <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ButtonBorder" Property="Opacity" Value="0.86"/></Trigger>
+                <Trigger Property="IsPressed" Value="True"><Setter TargetName="ButtonBorder" Property="Opacity" Value="0.72"/></Trigger>
+                <Trigger Property="IsEnabled" Value="False"><Setter TargetName="ButtonBorder" Property="Opacity" Value="0.45"/></Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="FluentSegmentedButtonStyle" TargetType="Button" BasedOn="{StaticResource FluentSecondaryButtonStyle}">
+        <Setter Property="Height" Value="34"/><Setter Property="Padding" Value="8,0"/><Setter Property="FontSize" Value="12"/>
+    </Style>
+    <Style x:Key="FluentSelectedSegmentStyle" TargetType="Button" BasedOn="{StaticResource FluentSegmentedButtonStyle}">
+        <Setter Property="Background" Value="{DynamicResource ThemeAccentTint}"/><Setter Property="Foreground" Value="{DynamicResource ThemeAccent}"/><Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style x:Key="SliderThumb" TargetType="Thumb">
+        <Setter Property="OverridesDefaultStyle" Value="True"/><Setter Property="Width" Value="18"/><Setter Property="Height" Value="18"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Thumb">
+            <Ellipse x:Name="Knob" Fill="White" StrokeThickness="3" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Slider}}"/>
+            <ControlTemplate.Triggers><Trigger Property="IsDragging" Value="True"><Setter TargetName="Knob" Property="StrokeThickness" Value="5"/></Trigger></ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="SliderDecrease" TargetType="RepeatButton">
+        <Setter Property="OverridesDefaultStyle" Value="True"/><Setter Property="IsTabStop" Value="False"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RepeatButton"><Border Height="4" CornerRadius="2" Margin="0,0,-9,0" VerticalAlignment="Center" Background="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Slider}}"/></ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="SliderIncrease" TargetType="RepeatButton">
+        <Setter Property="OverridesDefaultStyle" Value="True"/><Setter Property="IsTabStop" Value="False"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="FluentSliderStyle" TargetType="Slider">
+        <Setter Property="OverridesDefaultStyle" Value="True"/><Setter Property="SnapsToDevicePixels" Value="True"/><Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocus}"/><Setter Property="Foreground" Value="{DynamicResource ThemeAccent}"/><Setter Property="Height" Value="28"/><Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Slider"><Grid Background="Transparent">
+            <Border Height="4" CornerRadius="2" VerticalAlignment="Center" Background="{DynamicResource ThemeSliderTrackBackground}"/>
+            <Track x:Name="PART_Track" Height="18" VerticalAlignment="Center">
+                <Track.DecreaseRepeatButton><RepeatButton Command="{x:Static Slider.DecreaseLarge}" Style="{StaticResource SliderDecrease}"/></Track.DecreaseRepeatButton>
+                <Track.IncreaseRepeatButton><RepeatButton Command="{x:Static Slider.IncreaseLarge}" Style="{StaticResource SliderIncrease}"/></Track.IncreaseRepeatButton>
+                <Track.Thumb><Thumb Style="{StaticResource SliderThumb}"/></Track.Thumb>
+            </Track>
+        </Grid></ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="FluentCriticalSliderStyle" TargetType="Slider" BasedOn="{StaticResource FluentSliderStyle}"><Setter Property="Foreground" Value="{DynamicResource ThemeCritical}"/></Style>
+    <Style x:Key="FluentToggleSwitchStyle" TargetType="CheckBox">
+        <Setter Property="OverridesDefaultStyle" Value="True"/><Setter Property="SnapsToDevicePixels" Value="True"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocus}"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
+            <Grid Width="40" Height="22" Background="Transparent">
+                <Border x:Name="SwitchPillFill" CornerRadius="11" Background="{DynamicResource ThemeTogglePillBackground}"/>
+                <Border x:Name="SwitchPill" CornerRadius="11" BorderThickness="0" BorderBrush="Transparent"/>
+                <Canvas Width="40" Height="22"><Ellipse x:Name="SwitchKnob" Width="16" Height="16" Fill="White" Canvas.Left="3" Canvas.Top="3"/></Canvas>
+            </Grid>
+            <ControlTemplate.Triggers>
+                <Trigger Property="IsChecked" Value="True"><Setter TargetName="SwitchPillFill" Property="Background" Value="{DynamicResource ThemeAccent}"/><Setter TargetName="SwitchKnob" Property="Canvas.Left" Value="21"/></Trigger>
+                <Trigger Property="IsMouseOver" Value="True"><Setter Property="Opacity" Value="0.86"/></Trigger>
+                <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4"/></Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="ScrollThumb" TargetType="Thumb">
+        <Setter Property="OverridesDefaultStyle" Value="True"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Thumb">
+            <Border CornerRadius="3" Margin="2,0" Background="{DynamicResource ThemeTextFaint}" Opacity="0.4"/>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="ScrollHitArea" TargetType="RepeatButton">
+        <Setter Property="OverridesDefaultStyle" Value="True"/><Setter Property="IsTabStop" Value="False"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="ScrollBar">
+        <Setter Property="OverridesDefaultStyle" Value="True"/><Setter Property="Width" Value="10"/>
+        <Setter Property="Margin" Value="4,0,0,0"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+            <Track x:Name="PART_Track" IsDirectionReversed="True" Orientation="Vertical">
+                <Track.DecreaseRepeatButton><RepeatButton Command="{x:Static ScrollBar.PageUpCommand}" Style="{StaticResource ScrollHitArea}"/></Track.DecreaseRepeatButton>
+                <Track.IncreaseRepeatButton><RepeatButton Command="{x:Static ScrollBar.PageDownCommand}" Style="{StaticResource ScrollHitArea}"/></Track.IncreaseRepeatButton>
+                <Track.Thumb><Thumb Style="{StaticResource ScrollThumb}"/></Track.Thumb>
+            </Track>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+</ResourceDictionary>

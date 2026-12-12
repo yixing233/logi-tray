@@ -21,38 +21,16 @@ settings.json
 *.tmp
 __pycache__/
 
-# ---- Scratch scripts & screenshots at repo root ----
-/*.py
-/*.png
-/*.bat
-
-# ---- Local dev probes (not part of the shipped app) ----
-/dwmtest/
-/native_probe/
-/wpf_test/
+# ---- Generated icon previews and visual checks ----
 /_shots/
 
-# ---- tools/verify_layout.py 就地生成的测量工程（每次运行重新生成）----
-/_measure/
-/_measure2/
-/_measure3/
-
-# ---- multishot 离屏自检渲染出的截图（每次运行重新生成）----
-/card/
-/all/
-
-# ---- ATK 抓包取证（本地一次性材料，含厂商驱动 bundle，不入库）----
-#   tools/capture_atk_hid.py 是抓包脚本本身，值得保留；
-#   下面这些是它抓下来的原始记录与站点资源。
-/_atk/
-/_atk_hub.html
-/tools/_atk_*.jsonl
-/tools/_atk_*.py
-
-# ---- Native scratch files (keep build.bat, src/, README.md) ----
+# ---- Local native diagnostics and generated screenshots ----
 /native/*.py
 /native/*.png
 /native/*.bmp
+
+# ---- Generated ATK capture logs ----
+/tools/_atk_*.jsonl
 
 # ---- 安装工程：使用说明.txt 由 tools/package_release.py 生成 ----
 #   （安装包会把它装进程序目录；源文件不入库，避免与脚本里的文案分叉）
