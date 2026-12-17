@@ -28,14 +28,11 @@ public static class UpdateChecker
     internal static string BaseUrl { get; set; } = RepoUrl;
 
     /// <summary>
-    /// 发布资产名：形如 battery-tray-v1.2.0-setup.exe。
-    ///
-    /// 从 v1.7 起分发包改成 Inno Setup 编译出来的安装程序（.exe），不再是 zip。
-    /// 打包脚本也只产出这一种，因此这里只认 -setup.exe：老发布上残留的 .zip
-    /// 不会被选中 —— 那正是要避免的，把用户引到需要解压再手动跑批处理的旧包。
+    /// 发布资产名：battery-tray-v1.8.1-setup.msi，兼容之前的 -setup.exe。
+    /// ZIP 和相近应用名前缀均不参与更新。
     /// </summary>
     private static readonly Regex AssetNamePattern =
-        new(@">([A-Za-z0-9][A-Za-z0-9._\-]*-setup\.exe)<", RegexOptions.Compiled);
+        new(@">([A-Za-z0-9][A-Za-z0-9._\-]*-setup\.(?:exe|msi))<", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>一次查询的结果。</summary>
     public sealed class ReleaseLookup
@@ -136,7 +133,7 @@ public static class UpdateChecker
         }
     }
 
-    /// <summary>从资产列表 HTML 片段里取出所有 -setup.exe 资产名。</summary>
+    /// <summary>从资产列表 HTML 片段里取出 EXE 与 MSI 安装包资产名。</summary>
     public static List<string> ParseAssetNames(string? html)
     {
         var result = new List<string>();
@@ -160,7 +157,7 @@ public static class UpdateChecker
     /// <summary>
     /// 在资产名里找属于 <paramref name="assetPrefix"/> 那一版的版本号。
     ///
-    /// 必须整名匹配（形如 {prefix}-v1.2.3-setup.exe），避免其它包前缀混入。
+    /// 必须整名匹配 {prefix}-v1.2.3-setup.msi 或 .exe，避免其它包前缀混入。
     /// </summary>
     public static string? ParseAssetVersion(IEnumerable<string>? assetNames, string? assetPrefix)
     {
@@ -170,7 +167,7 @@ public static class UpdateChecker
         }
 
         var pattern = new Regex(
-            "^" + Regex.Escape(assetPrefix!) + @"-v(\d+\.\d+(?:\.\d+)?)-setup\.exe$",
+            "^" + Regex.Escape(assetPrefix!) + @"-v(\d+\.\d+(?:\.\d+)?)-setup\.(?:exe|msi)$",
             RegexOptions.IgnoreCase);
 
         foreach (string? raw in assetNames)

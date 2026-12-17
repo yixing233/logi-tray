@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationManifest>../../battery-tray/app.manifest</ApplicationManifest>
+    <NoWarn>$(NoWarn);WFAC010</NoWarn>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>BatteryTray.VisualChecks</AssemblyName>
+    <StartupObject>LiveBackdropPreview</StartupObject>
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../VisualChecks/LiveBackdropPreview.cs" Link="LiveBackdropPreview.cs" />
+    <Compile Include="../VisualChecks/GlobalUsings.cs" Link="GlobalUsings.cs" />
+    <ProjectReference Include="../../battery-tray/BatteryTray.csproj" />
+  </ItemGroup>
+</Project>

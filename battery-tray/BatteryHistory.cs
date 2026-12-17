@@ -22,7 +22,7 @@ namespace BatteryTray;
 ///
 /// 刻意不改 <see cref="DeviceReading.Percent"/>：大号数字必须保持「--%」，
 /// 因为那是**当前**读数，用历史值顶替会造成「现在还有 42%」的误读。
-/// 排序与低电量通知同理，都只看在线读数。
+/// 短暂重试期间的显示由 DevicePresence 单独处理，绝不写回历史或参与提醒。
 ///
 /// 落盘位置：%LOCALAPPDATA%\battery-tray\battery-history.json
 /// （与 settings.json 同目录，UTF-8 无 BOM —— 带 BOM 会让反序列化失败，
@@ -48,6 +48,13 @@ public static class BatteryHistory
         /// <summary>采集时间（本地时间）。</summary>
         [JsonPropertyName("at")]
         public DateTime At { get; set; }
+
+        // 相同电量也需要更新内存中的最后成功时间，但不增加写盘频率。
+        internal DateTime? SavedAt { get; set; }
+
+        [JsonPropertyName("kind")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public DeviceKind? Kind { get; set; }
     }
 
     private static readonly object Gate = new();
@@ -87,13 +94,15 @@ public static class BatteryHistory
         {
             if (!r.IsOnline || r.Percent < 0 || string.IsNullOrEmpty(r.Key)) continue;
 
-            if (map.TryGetValue(r.Key, out var e) && e.Percent == r.Percent &&
-                now - e.At < MinSaveInterval)
+            if (map.TryGetValue(r.Key, out var e) && e.Percent == r.Percent && e.Kind == r.Kind &&
+                now - (e.SavedAt ?? e.At) < MinSaveInterval)
             {
+                e.SavedAt ??= e.At;
+                e.At = now;
                 continue;   // 电量没变且刚记过，不重复写盘
             }
 
-            map[r.Key] = new Entry { Percent = r.Percent, At = now };
+            map[r.Key] = new Entry { Percent = r.Percent, At = now, Kind = r.Kind };
             dirty = true;
         }
 
@@ -102,22 +111,34 @@ public static class BatteryHistory
         {
             if (r.IsOnline || r.Percent >= 0) continue;
 
-            var e = Lookup(map, r.Key, now);
+            var e = Lookup(map, r.Key, now, out string matchedKey);
             if (e == null) continue;
 
+            // 罗技在线时以型号作为键。唯一匹配时沿用该型号，让已打开的卡片能跟随唤醒刷新。
+            const string logitech = "logitech:";
+            if (r.Key == "logitech:unknown" && matchedKey != r.Key && matchedKey.Length > logitech.Length)
+            {
+                r.Name = matchedKey[logitech.Length..];
+                r.Kind = LogitechProvider.GuessKind(r.Name);
+                r.Key = matchedKey;
+            }
             r.LastKnownPercent = e.Percent;
             r.LastKnownAt = e.At;
+            if (e.Kind is DeviceKind.Mouse or DeviceKind.Keyboard or DeviceKind.Headset or DeviceKind.Other)
+                r.Kind = e.Kind.Value;
         }
 
         return dirty;
     }
 
     /// <summary>取某台设备最近一次记录（含唯一候选回退），过期返回 null。</summary>
-    private static Entry? Lookup(Dictionary<string, Entry> map, string key, DateTime now)
+    private static Entry? Lookup(Dictionary<string, Entry> map, string key, DateTime now, out string matchedKey)
     {
+        matchedKey = key;
         if (string.IsNullOrEmpty(key)) return null;
 
         if (map.TryGetValue(key, out var exact) && Fresh(exact, now)) return exact;
+        if (RequiresExactKey(key)) return null;
 
         // 回退：罗技鼠标一休眠，native 读取器就一台都解析不出来，
         // Key 从 "logitech:PRO X Wireless" 退化成 "logitech:unknown"，
@@ -135,9 +156,13 @@ public static class BatteryHistory
             if (!Fresh(kv.Value, now)) continue;
             if (only != null) return null;   // 出现第二个候选，放弃
             only = kv.Value;
+            matchedKey = kv.Key;
         }
         return only;
     }
+
+    internal static bool RequiresExactKey(string key) => key.StartsWith("usb:", StringComparison.Ordinal)
+        || key.StartsWith(BluetoothBatteryProvider.KeyPrefix, StringComparison.Ordinal);
 
     /// <summary>"logitech:xxx" → "logitech:"；没有冒号则返回空串（不参与回退）。</summary>
     private static string ProviderPrefix(string key)

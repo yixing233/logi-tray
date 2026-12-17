@@ -23,6 +23,8 @@ __pycache__/
 
 # ---- Generated icon previews and visual checks ----
 /_shots/
+/.wix/
+/.dev/
 
 # ---- Local native diagnostics and generated screenshots ----
 /native/*.py

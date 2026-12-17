@@ -18,7 +18,7 @@ namespace BatteryTray;
 /// </summary>
 public interface IBatteryProvider
 {
-    /// <summary>来源标识，与设置里的 enabled_sources 对应。</summary>
+    /// <summary>用于匹配型号表的来源标识。</summary>
     string Id { get; }
 
     /// <summary>在界面上显示的名称。</summary>
@@ -37,14 +37,20 @@ public static class DeviceReader
         new LogitechProvider(),
         new MchoseProvider(),
         new AtkProvider(),
+        new BluetoothBatteryProvider(),
     };
 
     /// <summary>
-    /// 读取所有启用的来源。
-    /// Provider 内部异常会被吞掉并记录为离线设备，绝不因为一个来源出错
-    /// 而让整个界面空掉。
+    /// 每轮只枚举一次 HID 接口，由所有已注册的读取器自动匹配设备。
     /// </summary>
-    public static List<DeviceReading> ReadAll(BatterySettings settings)
+    public static List<DeviceReading> ReadAll()
+    {
+        var readings = ReadCurrent();
+        BatteryTimeline.Apply(readings);
+        return readings;
+    }
+
+    internal static List<DeviceReading> ReadCurrent()
     {
         var results = new List<DeviceReading>();
         IReadOnlyList<Hid.HidInterface> interfaces;
@@ -60,7 +66,6 @@ public static class DeviceReader
 
         foreach (var provider in All)
         {
-            if (!settings.EnabledSources.Contains(provider.Id)) continue;
             try
             {
                 var r = provider.Read(interfaces);
@@ -73,9 +78,12 @@ public static class DeviceReader
         }
 
         // 记住刚读到的电量、给休眠设备回填历史值。
-        // 放在排序之前：这一步只写 LastKnownPercent，不动 Percent，
+        // 休眠时可恢复唯一匹配的罗技型号及历史电量，不动 Percent，
         // 因此下面的排序与低电量通知都仍然只看在线读数。
         BatteryHistory.Apply(results);
+        // Windows 也列出无电池服务的配对设备。仅已读到过电量的蓝牙设备显示休眠状态。
+        results.RemoveAll(r => r.Key.StartsWith(BluetoothBatteryProvider.KeyPrefix, StringComparison.Ordinal)
+            && !r.IsOnline && !r.HasLastKnown);
 
         // 稳定排序：先按类别，再按名称，避免界面每次刷新顺序跳动
         return results
@@ -92,7 +100,7 @@ public static class DeviceReader
 /// <summary>
 /// 罗技设备电量。
 ///
-/// 读法复用项目已有的 native 读取器（mouse-tray.exe --once）：它的 HID++
+/// 读法复用项目已有的 native 读取器（mouse-tray.exe --all）：它的 HID++
 /// 协议实现经过 53 项合成帧单测、并覆盖 5 条电量特性回退路径，
 /// 重新用托管代码写一遍没有收益，还可能引入新的协议错误。
 /// 这里只负责调用它并把文本输出解析成结构化结果。
@@ -114,7 +122,7 @@ public sealed class LogitechProvider : IBatteryProvider
 
     public List<DeviceReading> Read(IReadOnlyList<Hid.HidInterface> interfaces)
     {
-        var list = new List<DeviceReading>();
+        var list = ProfileReader.Read(Id, interfaces);
 
         // 只要看到罗技厂商 ID 就尝试读一次。
         //
@@ -122,7 +130,7 @@ public sealed class LogitechProvider : IBatteryProvider
         // 本机 LIGHTSPEED 接收器（046D:C547）暴露的接口用途页是
         // 0x0001 / 0xFF00 等混合形态，用用途页当门槛会让整块罗技设备
         // 直接从列表里消失，而不是显示为离线。
-        bool hasLogitech = interfaces.Any(x => x.VendorId == 0x046D);
+        bool hasLogitech = interfaces.Any(x => x.VendorId == 0x046D && DeviceProfiles.Find(x) == null);
         if (!hasLogitech)
         {
             // 枚举不到罗技接口有两种可能，必须分开处理：
@@ -146,7 +154,7 @@ public sealed class LogitechProvider : IBatteryProvider
                 return ParseReaderOutput(maybe!, list);
             }
 
-            var blind = DeviceReading.Offline("罗技设备", DeviceKind.Mouse, "HID++");
+            var blind = DeviceReading.Offline("罗技设备", DeviceKind.Other, "HID++");
             blind.Key = "logitech:unknown";
             list.Add(blind);
             return list;
@@ -157,7 +165,7 @@ public sealed class LogitechProvider : IBatteryProvider
         {
             // 读取器缺失或执行失败时，仍要如实报告「有一台罗技设备但读不到」，
             // 而不是静默不显示
-            var off = DeviceReading.Offline("罗技设备", DeviceKind.Mouse, "HID++");
+            var off = DeviceReading.Offline("罗技设备", DeviceKind.Other, "HID++");
             off.Key = "logitech:unknown";
             list.Add(off);
             return list;
@@ -170,7 +178,7 @@ public sealed class LogitechProvider : IBatteryProvider
     /// 把读取器的文本输出解析成设备列表。
     /// 抽出来是因为「枚举成功」与「枚举失败但读取器仍读到了」两条路径共用它。
     /// </summary>
-    private static List<DeviceReading> ParseReaderOutput(string output, List<DeviceReading> list)
+    internal static List<DeviceReading> ParseReaderOutput(string output, List<DeviceReading> list)
     {
         int parsedCount = 0;
         foreach (string raw in output.Split('\n'))
@@ -180,6 +188,11 @@ public sealed class LogitechProvider : IBatteryProvider
 
             // 读不到电量时读取器会输出提示语，跳过
             if (line.Contains("未读到电量")) continue;
+
+            int deviceType = -1;
+            var typeTag = Regex.Match(line, @"\s*·\s*\[type=(\d+)\]$");
+            if (typeTag.Success && int.TryParse(typeTag.Groups[1].Value, out deviceType))
+                line = line[..typeTag.Index].TrimEnd();
 
             var m = LinePattern.Match(line);
             if (!m.Success) continue;
@@ -202,10 +215,11 @@ public sealed class LogitechProvider : IBatteryProvider
             {
                 Name = m.Groups["name"].Value.Trim(),
                 Percent = pct,
-                Kind = GuessKind(m.Groups["name"].Value),
+                Kind = DeviceKindResolver.FromHidpp(deviceType, m.Groups["name"].Value),
                 IsCharging = charging,
                 ChargeStateKnown = chargeKnown,
                 IsOnline = true,
+                IsEstimated = inferred,
                 StatusText = BatteryStatusText.For(online: true, chargeKnown, charging, status),
                 Source = inferred ? "HID++（推算）" : "HID++",
                 Key = "logitech:" + m.Groups["name"].Value.Trim(),
@@ -217,7 +231,7 @@ public sealed class LogitechProvider : IBatteryProvider
         // 用户能据此判断「接收器在、鼠标休眠」，而不是以为程序没支持罗技。
         if (parsedCount == 0)
         {
-            var off = DeviceReading.Offline("罗技设备", DeviceKind.Mouse, "HID++");
+            var off = DeviceReading.Offline("罗技设备", DeviceKind.Other, "HID++");
             off.Key = "logitech:unknown";
             list.Add(off);
         }
@@ -225,16 +239,7 @@ public sealed class LogitechProvider : IBatteryProvider
         return list;
     }
 
-    private static DeviceKind GuessKind(string name)
-    {
-        string n = name.ToLowerInvariant();
-        if (n.Contains("键") || n.Contains("keyboard") || n.Contains("kbd"))
-            return DeviceKind.Keyboard;
-        if (n.Contains("耳机") || n.Contains("headset") || n.Contains("耳机"))
-            return DeviceKind.Headset;
-        // 罗技读取器目前只读鼠标
-        return DeviceKind.Mouse;
-    }
+    internal static DeviceKind GuessKind(string name) => DeviceKindResolver.FromName(name);
 
     /// <summary>
     /// 读取器最多尝试的次数。
@@ -319,7 +324,7 @@ public sealed class LogitechProvider : IBatteryProvider
             var psi = new ProcessStartInfo
             {
                 FileName = exe,
-                Arguments = "--once",
+                Arguments = "--all",
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
@@ -330,9 +335,16 @@ public sealed class LogitechProvider : IBatteryProvider
             using var p = Process.Start(psi);
             if (p == null) return null;
 
-            string stdout = p.StandardOutput.ReadToEnd();
-            p.WaitForExit(8000);
-            return stdout;
+            // 同时排空两个管道，在读取结束之前就开始计算超时。
+            var output = p.StandardOutput.ReadToEndAsync();
+            var error = p.StandardError.ReadToEndAsync();
+            if (!p.WaitForExit(8000))
+            {
+                p.Kill();
+                return null;
+            }
+            if (!Task.WaitAll(new Task[] { output, error }, 1000)) return null;
+            return output.GetAwaiter().GetResult();
         }
         catch
         {
@@ -353,9 +365,7 @@ public sealed class LogitechProvider : IBatteryProvider
 ///     响应 [0]=0x55 [1]=0x65 [2]=电量% [3]=状态码
 /// 设备标识：VID 0x291D / PID 0x385D，输入与输出报告均为 64 字节。
 ///
-/// 注意：本机实测该设备对上述帧**没有任何应答**（详见 README 的实测记录）。
-/// 因此这里除了发送标准帧，还会尝试把请求写在带 Report ID 的形态下，
-/// 并把结果如实上报；读不到就显示为离线，绝不显示一个猜测的数字。
+/// V9 Pro 已实机校准。其它迈从设备按各自的 HID 接口与协议读取。
 /// </summary>
 public sealed class MchoseProvider : IBatteryProvider
 {
@@ -367,7 +377,7 @@ public sealed class MchoseProvider : IBatteryProvider
 
     public List<DeviceReading> Read(IReadOnlyList<Hid.HidInterface> interfaces)
     {
-        var list = new List<DeviceReading>();
+        var list = ProfileReader.Read(Id, interfaces);
 
         var targets = interfaces
             .Where(x => x.VendorId == Vid && x.ProductId == Pid)
@@ -379,7 +389,7 @@ public sealed class MchoseProvider : IBatteryProvider
                             .ToList();
         string displayName = targets
             .Select(t => t.ProductName)
-            .FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? "迈从设备";
+            .FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? "MCHOSE V9 Pro";
 
         if (usable.Count == 0)
         {
@@ -435,14 +445,8 @@ public sealed class MchoseProvider : IBatteryProvider
             Percent = pct,
             Kind = DeviceKind.Headset,
             IsCharging = charging,
-            // 状态字节未校准：既不声称充电，也不声称放电。
             ChargeStateKnown = !string.IsNullOrEmpty(text),
             IsOnline = true,
-            // 状态字节尚未校准，MchoseStatusText 返回空串。
-            // 这时不能说「充电中」（旧映射就是照抄上游猜的，两个方向都错过），
-            // 也不能退回电量档位（如「一般」）—— 那是卡片第二行的量纲，
-            // 混进状态位置会让几台设备没法横向比较。统一交给 BatteryStatusText：
-            // 它按 ChargeStateKnown 给出「充电状态未知」。
             StatusText = BatteryStatusText.For(online: true, chargeStateKnown: !string.IsNullOrEmpty(text), charging),
             Source = source,
             Key = key,
@@ -515,10 +519,11 @@ public sealed class AtkProvider : IBatteryProvider
 
     public List<DeviceReading> Read(IReadOnlyList<Hid.HidInterface> interfaces)
     {
-        var list = new List<DeviceReading>();
+        var list = ProfileReader.Read(Id, interfaces);
 
         var candidates = interfaces
             .Where(x => KnownVids.Contains(x.VendorId))
+            .Where(x => DeviceProfiles.Find(x) == null)
             .Where(x => !IsKnownWiredNoBattery(x))
             .Where(x => x.FeatureLength >= Protocols.AtkProtocol1Length ||
                         (x.OutputLength >= Protocols.AtkProtocol2Length &&
@@ -552,11 +557,12 @@ public sealed class AtkProvider : IBatteryProvider
             string name = ordered
                 .Select(c => c.ProductName)
                 .FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? "ATK 设备";
+            var kind = DeviceKindResolver.FromHid(interfaces.Where(d => Hid.PhysicalKey(d) == g.Key), name);
 
             DeviceReading? first = null;
             foreach (var d in ordered)
             {
-                var reading = TryRead(d, name);
+                var reading = TryRead(d, name, kind);
                 first ??= reading;
                 if (reading.IsOnline) { first = reading; break; }
             }
@@ -567,7 +573,7 @@ public sealed class AtkProvider : IBatteryProvider
         return list;
     }
 
-    private DeviceReading TryRead(Hid.HidInterface d, string name)
+    private DeviceReading TryRead(Hid.HidInterface d, string name, DeviceKind kind)
     {
         string key = "atk:" + Hid.PhysicalKey(d);
 
@@ -608,7 +614,7 @@ public sealed class AtkProvider : IBatteryProvider
                     {
                         Name = name,
                         Percent = pct,
-                        Kind = GuessKind(name),
+                        Kind = kind,
                         // 协议 1 的应答里没有充电位，原先硬编码 false 等于凭空
                         // 声称「正常放电中」。如实标成状态未知。
                         IsCharging = false,
@@ -647,7 +653,7 @@ public sealed class AtkProvider : IBatteryProvider
                         {
                             Name = name,
                             Percent = pct,
-                            Kind = GuessKind(name),
+                            Kind = kind,
                             // 同协议 1：应答里没有充电位，不能硬说在放电。
                             IsCharging = false,
                             ChargeStateKnown = false,
@@ -661,7 +667,7 @@ public sealed class AtkProvider : IBatteryProvider
             }
         }
 
-        var off = DeviceReading.Offline(name, GuessKind(name), "ATK");
+        var off = DeviceReading.Offline(name, kind, "ATK");
         off.Key = key;
         return off;
     }
@@ -730,7 +736,7 @@ public sealed class AtkProvider : IBatteryProvider
             {
                 Name = name,
                 Percent = pct,
-                Kind = GuessKind(name),
+                Kind = DeviceKind.Keyboard,
                 IsCharging = charging,
                 IsOnline = true,
                 // 以前是 charging ? "充电中" : LevelText(pct)：充电时给状态、
@@ -769,14 +775,4 @@ public sealed class AtkProvider : IBatteryProvider
         return true;
     }
 
-    private static DeviceKind GuessKind(string name)
-    {
-        string n = name.ToLowerInvariant();
-        if (n.Contains("键") || n.Contains("keyboard") || n.Contains("kbd"))
-            return DeviceKind.Keyboard;
-        // ATK 的接收器名为「ATK Z87 Dongle」这类，型号里通常带布局数字（Z87/A75 等）。
-        // 判不出来时归为键盘：ATK/VXE/VGN 的无线产品以键盘为主，
-        // 且本项目对鼠标与键盘的显示差异仅是分类文案。
-        return DeviceKind.Keyboard;
-    }
 }

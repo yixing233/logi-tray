@@ -2,6 +2,7 @@ using System;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Shell;
 using System.Windows.Media;
 using Microsoft.Win32;
 
@@ -12,6 +13,8 @@ public enum AppTheme
     Light,
     Dark
 }
+
+public enum WindowMaterial { Solid, Mica, Acrylic }
 
 public static class LucideIcons
 {
@@ -62,14 +65,16 @@ public static class ThemeService
     }
 
     public static string ConfiguredThemeMode { get; private set; } = "system"; // "system", "light", "dark"
-    public static bool IsAcrylicEnabled { get; private set; } = true;
+    public static WindowMaterial Material { get; private set; } = WindowMaterial.Acrylic;
+    public static bool SupportsMica => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621);
+    private static bool UsesBackdrop => Material == WindowMaterial.Acrylic || (Material == WindowMaterial.Mica && SupportsMica);
 
     public static event Action? ThemeChanged;
 
-    public static void SetAcrylicEnabled(bool enabled)
+    public static void SetMaterial(WindowMaterial material)
     {
-        if (IsAcrylicEnabled == enabled) return;
-        IsAcrylicEnabled = enabled;
+        if (Material == material) return;
+        Material = material;
         ThemeChanged?.Invoke();
     }
 
@@ -85,11 +90,18 @@ public static class ThemeService
 
     public static Brush SolidSurfaceBrush => CurrentTheme == AppTheme.Dark
         ? Paint(0x122129) : Paint(0xF4F7F5);
-    public static Brush WindowSurfaceBrush => CurrentTheme == AppTheme.Dark
-        ? Paint(0x122129, IsAcrylicEnabled ? (byte)244 : (byte)255)
-        : Paint(0xF4F7F5, IsAcrylicEnabled ? (byte)246 : (byte)255);
+    // 部分显卡/系统组合即使接受了 DWMSBT_MAINWINDOW，也只合成出黑色。
+    // 让主题色承担基本对比度，保留一部分透明度给系统壁纸色调。
+    public static Brush WindowSurfaceBrush => Material switch
+    {
+        WindowMaterial.Acrylic => Brushes.Transparent,
+        WindowMaterial.Mica when SupportsMica => CurrentTheme == AppTheme.Dark
+            ? Paint(0x122129, 220) : Paint(0xF4F7F5, 228),
+        _ => SolidSurfaceBrush
+    };
     public static Brush CardSurfaceBrush => CurrentTheme == AppTheme.Dark
-        ? Paint(0x1B2D34) : Paint(0xFFFFFF);
+        ? Paint(0x1B2D34, UsesBackdrop ? (byte)150 : (byte)255)
+        : Paint(0xFFFFFF, UsesBackdrop ? (byte)170 : (byte)255);
 
     static ThemeService()
     {
@@ -126,6 +138,8 @@ public static class ThemeService
     public static bool IsSystemDark() => AppPalette.IsSystemDark();
 
     public static Brush BorderBrush => CurrentTheme == AppTheme.Dark ? Paint(0x2E4349) : Paint(0xDEE8E2);
+    public static Brush CapsuleBorderBrush => CurrentTheme == AppTheme.Dark
+        ? Paint(0x40575B, 180) : Paint(0xCFDCD4, 180);
     public static Brush SeparatorBrush => CurrentTheme == AppTheme.Dark ? Paint(0x2A3E45) : Paint(0xE3EBE6);
     public static Brush TrackBackgroundBrush => CurrentTheme == AppTheme.Dark ? Paint(0x34484F) : Paint(0xE3ECE6);
     // Historical property name retained for shared widgets; the accent follows the app icon.
@@ -148,6 +162,9 @@ public static class ThemeService
         dict["ThemeWindowBackground"] = WindowSurfaceBrush;
         dict["ThemeCardBackground"] = CardSurfaceBrush;
         dict["ThemeCardBorder"] = BorderBrush;
+        dict["ThemeControlTrack"] = dark ? Paint(0x102329) : Paint(0xEDF2EF);
+        dict["ThemeControlSurface"] = dark ? Paint(0x284047) : Paint(0xFFFFFF);
+        dict["ThemeControlBorder"] = dark ? Paint(0x486066) : Paint(0xCAD9D2);
         dict["ThemeButtonSecondaryBackground"] = Brushes.Transparent;
         dict["ThemeButtonSecondaryForeground"] = SecondaryTextBrush;
         dict["ThemeButtonSecondaryHoverBackground"] = dark ? Paint(0x2B4146) : Paint(0xE6EEE8);
@@ -177,13 +194,50 @@ public static class ThemeService
         return brush;
     }
 
-    public static void ApplyAcrylicBackdrop(Window window)
+    internal static void ConfigureWindowChrome(Window window)
+    {
+        WindowChrome.SetWindowChrome(window, new WindowChrome
+        {
+            CaptionHeight = 0,
+            UseAeroCaptionButtons = false,
+            CornerRadius = new CornerRadius(0),
+            GlassFrameThickness = new Thickness(-1),
+            ResizeBorderThickness = new Thickness(0)
+        });
+    }
+
+    internal static System.Windows.Controls.Border CreateWindowSurface(UIElement content)
+    {
+        // DWM 统一裁剪窗口和材质。保留原有内容间距，避免再画一条内侧轮廓。
+        var surface = new System.Windows.Controls.Border { Padding = new Thickness(1), Child = content };
+        surface.SetResourceReference(System.Windows.Controls.Border.BackgroundProperty, "ThemeWindowBackground");
+        return surface;
+    }
+
+    public static BackdropMode ApplyBackdrop(Window window)
     {
         try
         {
             IntPtr handle = new WindowInteropHelper(window).Handle;
-            if (handle == IntPtr.Zero) return;
+            if (handle == IntPtr.Zero) return BackdropMode.Solid;
 
+            var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(window);
+            if (chrome is { UseAeroCaptionButtons: false } && window.ResizeMode == ResizeMode.NoResize)
+            {
+                // WindowChrome 只接管命中测试。保留 Mica 需要的 WS_CAPTION，去掉透过背景的系统 ×。
+                int style = UnmanagedMethods.GetWindowLong(handle, UnmanagedMethods.GWL_STYLE);
+                if ((style & UnmanagedMethods.WS_SYSMENU) != 0)
+                {
+                    UnmanagedMethods.SetWindowLong(handle, UnmanagedMethods.GWL_STYLE, style & ~UnmanagedMethods.WS_SYSMENU);
+                    UnmanagedMethods.SetWindowPos(handle, IntPtr.Zero, 0, 0, 0, 0,
+                        UnmanagedMethods.SWP_FRAMECHANGED | UnmanagedMethods.SWP_NOSIZE | UnmanagedMethods.SWP_NOMOVE |
+                        UnmanagedMethods.SWP_NOZORDER | UnmanagedMethods.SWP_NOACTIVATE);
+                }
+            }
+
+            // WPF 的 HWND 渲染底也必须透明，仅设置 Window.Background 不足以透出 DWM。
+            if (PresentationSource.FromVisual(window) is HwndSource source && source.CompositionTarget != null)
+                source.CompositionTarget.BackgroundColor = UsesBackdrop ? Colors.Transparent : ((SolidColorBrush)SolidSurfaceBrush).Color;
             bool dark = CurrentTheme == AppTheme.Dark;
 
             // 1. Windows 11 DWM rounded corners & dark mode preference
@@ -196,13 +250,6 @@ public static class ThemeService
                     ref cornerPreference,
                     sizeof(int));
 
-                int backdropType = (int)UnmanagedMethods.DwmSystemBackdropType.DWMSBT_NONE;
-                UnmanagedMethods.DwmSetWindowAttribute(
-                    handle,
-                    UnmanagedMethods.DWMWA_SYSTEMBACKDROP_TYPE,
-                    ref backdropType,
-                    sizeof(int));
-
                 int darkMode = dark ? 1 : 0;
                 UnmanagedMethods.DwmSetWindowAttribute(
                     handle,
@@ -211,17 +258,60 @@ public static class ThemeService
                     sizeof(int));
             }
 
+            // Mica 需要把系统框架扩展到整个客户区。亚克力直接合成在客户区下方，
+            // 继续保留全窗玻璃框架会遮住后方内容，即使 SetAccent 返回成功。
+            bool mica = Material == WindowMaterial.Mica && SupportsMica;
+            bool acrylic = Material == WindowMaterial.Acrylic;
+            if (!acrylic) SetAccent(handle, false, dark);
+            var margins = mica
+                ? new UnmanagedMethods.MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 }
+                : default;
+            int frameResult = UnmanagedMethods.DwmExtendFrameIntoClientArea(handle, ref margins);
+            if (SupportsMica)
+            {
+                int type = (int)(mica ? UnmanagedMethods.DwmSystemBackdropType.DWMSBT_MAINWINDOW
+                    : UnmanagedMethods.DwmSystemBackdropType.DWMSBT_NONE);
+                int result = UnmanagedMethods.DwmSetWindowAttribute(handle,
+                    UnmanagedMethods.DWMWA_SYSTEMBACKDROP_TYPE, ref type, sizeof(int));
+                if (mica && result == 0 && frameResult == 0) return BackdropMode.Mica;
+            }
+            if (!UsesBackdrop) return BackdropMode.Solid;
+            if (acrylic)
+            {
+                if (frameResult == 0 && SetAccent(handle, true, dark)) return BackdropMode.LegacyAcrylic;
+                if (SupportsMica)
+                {
+                    var fullFrame = new UnmanagedMethods.MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+                    int type = (int)UnmanagedMethods.DwmSystemBackdropType.DWMSBT_TRANSIENTWINDOW;
+                    if (UnmanagedMethods.DwmExtendFrameIntoClientArea(handle, ref fullFrame) == 0 &&
+                        UnmanagedMethods.DwmSetWindowAttribute(handle, UnmanagedMethods.DWMWA_SYSTEMBACKDROP_TYPE,
+                            ref type, sizeof(int)) == 0) return BackdropMode.SystemAcrylic;
+                }
+            }
+        }
+        catch { }
+        // API 失败时显示可读的纯色，避免透明窗口变成黑底。
+        if (PresentationSource.FromVisual(window) is HwndSource fallback && fallback.CompositionTarget != null)
+            fallback.CompositionTarget.BackgroundColor = ((SolidColorBrush)SolidSurfaceBrush).Color;
+        return BackdropMode.Solid;
+    }
+
+    public enum BackdropMode { Solid, Mica, SystemAcrylic, LegacyAcrylic }
+
+    private static bool SetAccent(IntPtr handle, bool enabled, bool dark)
+    {
+
             // 2. SetWindowCompositionAttribute with ACCENT_ENABLE_ACRYLICBLURBEHIND (TinyBar's technique)
             var accent = new UnmanagedMethods.AccentPolicy();
-            if (IsAcrylicEnabled)
+            if (enabled)
             {
-                int tintOpacity = dark ? 205 : 185;
+                int tintOpacity = dark ? 150 : 135;
                 Color tintColor = dark
                     ? Color.FromArgb((byte)tintOpacity, 18, 33, 41)
                     : Color.FromArgb((byte)tintOpacity, 244, 247, 245);
 
                 accent.AccentState = UnmanagedMethods.AccentState.ACCENT_ENABLE_ACRYLICBLURBEHIND;
-                accent.AccentFlags = 0;
+                accent.AccentFlags = 2;
                 accent.GradientColor = ToAccentColor(tintColor);
                 accent.AnimationId = 0;
             }
@@ -244,17 +334,12 @@ public static class ThemeService
                     Data = data,
                     SizeOfData = size
                 };
-                UnmanagedMethods.SetWindowCompositionAttribute(handle, ref attribute);
+                return UnmanagedMethods.SetWindowCompositionAttribute(handle, ref attribute) != 0;
             }
             finally
             {
                 Marshal.FreeHGlobal(data);
             }
-        }
-        catch
-        {
-            // Fall back
-        }
     }
 
     private static int ToAccentColor(Color c)

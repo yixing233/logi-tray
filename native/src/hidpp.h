@@ -33,6 +33,7 @@ constexpr uint8_t kFnGetStatus               = 0x1;
 constexpr uint8_t kFnBatteryStatusGetStatus  = 0x0;
 constexpr uint8_t kFnNameLength      = 0x0;
 constexpr uint8_t kFnNameChunk       = 0x1;
+constexpr uint8_t kFnDeviceType      = 0x2;
 
 // 软件 ID 必须非零。
 // HID++ 2.0 的 function 字节 = (function << 4) | 软件ID；
@@ -79,6 +80,7 @@ constexpr double kShortReadSliceSec   = 0.003;
 
 struct Reading {
     std::string name;             // 设备名，如 "PRO X Wireless"
+    int         deviceType = -1;  // HID++ 0x0005 类型；-1 表示未读到
     int         percent = 0;      // 电量百分比
     std::string level;            // 档位文字（满/良好/偏低/极低），可能为空
     int         chargingState = 0xFF;

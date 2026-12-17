@@ -13,36 +13,36 @@ namespace BatteryTray.Shared;
 /// </summary>
 public static class DeviceCardWidgets
 {
-    /// <summary>细腻的横向进度条，挂载后从 0 平滑展开。</summary>
-    public static Border CreateAnimatedProgressBar(int percent, System.Windows.Media.Brush accent)
+    public static Border CreateAnimatedProgressBar(int percent, System.Windows.Media.Brush accent) =>
+        new BatteryBar(percent, accent);
+
+    internal sealed class BatteryBar : Border
     {
-        var track = new Border
+        private readonly Border _fill = new()
         {
             Height = 4,
             CornerRadius = new CornerRadius(2),
-            Background = ThemeService.TrackBackgroundBrush,
-            Margin = new Thickness(0, 8, 0, 0),
-            HorizontalAlignment = HorizontalAlignment.Stretch
+            HorizontalAlignment = HorizontalAlignment.Left
         };
+        internal double Percent { get; private set; }
 
-        var fill = new Border
+        internal BatteryBar(int percent, Brush accent)
         {
-            Height = 4,
-            CornerRadius = new CornerRadius(2),
-            Background = accent,
-            HorizontalAlignment = HorizontalAlignment.Left,
-            Width = 0
-        };
-        track.Child = fill;
-
-        void UpdateFill()
-        {
-            fill.Width = Math.Max(0, track.ActualWidth * Math.Clamp(percent / 100.0, 0, 1));
+            Height = 4;
+            CornerRadius = new CornerRadius(2);
+            Background = ThemeService.TrackBackgroundBrush;
+            Margin = new Thickness(0, 8, 0, 0);
+            Child = _fill;
+            _fill.Background = accent;
+            SetPercent(percent);
+            SizeChanged += (_, _) => SetPercent(Percent);
         }
-        track.SizeChanged += (_, _) => UpdateFill();
-        track.Loaded += (_, _) => UpdateFill();
 
-        return track;
+        internal void SetPercent(double percent)
+        {
+            Percent = Math.Clamp(percent, 0, 100);
+            _fill.Width = ActualWidth * Percent / 100;
+        }
     }
 
     /// <summary>横向电池图标（外壳 + 按 10% 量化的填充 + 充电闪电）。</summary>
@@ -304,21 +304,6 @@ public static class DeviceCardWidgets
         Background = ThemeService.SeparatorBrush,
         Margin = new Thickness(0, 12, 0, 8)
     };
-
-    /// <summary>底部小号说明文字。</summary>
-    public static TextBlock CreateHint(string text, double topMargin = 2,
-                                       double bottomMargin = 4)
-    {
-        var tb = new TextBlock
-        {
-            Text = text,
-            Foreground = ThemeService.FaintTextBrush,
-            FontSize = 10.5,
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, topMargin, 0, bottomMargin)
-        };
-        return tb;
-    }
 
     /// <summary>主要 / 次要操作按钮。</summary>
     public static Button CreateActionButton(string text, bool primary)

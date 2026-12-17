@@ -1,0 +1,170 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:netfx="http://wixtoolset.org/schemas/v4/wxs/netfx">
+  <?ifndef UpgradeCode ?><?define UpgradeCode="D6DCA4B3-482F-56DF-8C74-14C0DA5F819E" ?><?endif?>
+  <?ifndef InstallerRegistryKey ?><?define InstallerRegistryKey="Software\battery-tray\Installer" ?><?endif?>
+  <?ifndef StartupValueName ?><?define StartupValueName="battery-tray" ?><?endif?>
+  <?ifndef DesktopShortcutName ?><?define DesktopShortcutName="battery-tray" ?><?endif?>
+  <Package Name="battery-tray" Manufacturer="yixing233" Version="$(var.AppVersion)"
+           UpgradeCode="$(var.UpgradeCode)" Scope="perUser"
+           InstallerVersion="500" Compressed="yes" Language="2052" Codepage="936">
+    <SummaryInformation Description="battery-tray 安装程序" />
+    <MajorUpgrade DowngradeErrorMessage="已安装更新版本的 battery-tray。" Schedule="afterInstallInitialize" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Icon Id="AppIcon" SourceFile="$(var.RepoRoot)\battery-tray\app.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/yixing233/logi-tray" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/yixing233/logi-tray/issues" />
+    <Property Id="AUTOSTART" Secure="yes" />
+    <Property Id="DESKTOPSHORTCUT" Secure="yes" />
+    <Property Id="CURRENT_AUTOSTART">
+      <RegistrySearch Id="CurrentStartupCommand" Root="HKCU"
+          Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="$(var.StartupValueName)"
+          Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="LEGACY_AUTOSTART">
+      <RegistrySearch Id="LegacyStartupCommand" Root="HKCU"
+          Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="multi-tray"
+          Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="SAVED_DESKTOPSHORTCUT">
+      <RegistrySearch Id="SavedDesktopChoice" Root="HKCU" Key="$(var.InstallerRegistryKey)"
+          Name="DesktopShortcutChoice" Type="raw" Bitness="always64" />
+    </Property>
+    <SetProperty Id="AUTOSTART" Action="InitializeStartupChoice" Value="1" After="AppSearch"
+                 Sequence="first" Condition="NOT AUTOSTART AND (CURRENT_AUTOSTART OR LEGACY_AUTOSTART)" />
+    <SetProperty Id="DESKTOPSHORTCUT" Action="InitializeDesktopChoice" Value="1"
+                 After="AppSearch" Sequence="first" Condition="NOT DESKTOPSHORTCUT AND SAVED_DESKTOPSHORTCUT=&quot;1&quot;" />
+    <Property Id="BATTERYTRAYTEST" Secure="yes">
+      <RegistrySearch Id="SavedTestMode" Root="HKCU" Key="$(var.InstallerRegistryKey)"
+                      Name="TestMode" Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="INSTALLFOLDER" Secure="yes">
+      <RegistrySearch Id="SavedInstallDirectory" Root="HKCU" Key="$(var.InstallerRegistryKey)"
+                      Name="InstallPath" Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="LEGACYINSTALLDIR" Secure="yes">
+      <RegistrySearch Id="SavedLegacyDirectory" Root="HKCU" Key="$(var.InstallerRegistryKey)"
+                      Name="LegacyPath" Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="LEGACYREGISTEREDPATH">
+      <RegistrySearch Id="LegacyInstallPath" Root="HKCU"
+          Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\multi-tray_is1"
+          Name="InstallLocation" Type="raw" Bitness="always64" />
+    </Property>
+    <SetDirectory Id="LEGACYINSTALLDIR" Value="[LEGACYREGISTEREDPATH]"
+                  Condition="LEGACYREGISTEREDPATH AND NOT BATTERYTRAYTEST" />
+    <SetProperty Id="LEGACYFONTDIR" Value="[LEGACYINSTALLDIR]Fonts"
+                 After="CostFinalize" Sequence="execute" />
+    <netfx:DotNetCompatibilityCheck Id="DesktopRuntime8" Property="DOTNET8STATUS"
+        RuntimeType="desktop" Platform="x64" Version="8.0.0" RollForward="latestMinor" />
+    <Launch Condition="Installed OR DOTNET8STATUS = &quot;0&quot;"
+            Message="请先安装 .NET Desktop Runtime 8.0 x64：https://dotnet.microsoft.com/zh-cn/download/dotnet/8.0" />
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="安装完成后启动 battery-tray" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <CustomAction Id="LaunchBatteryTray" FileRef="Fileb978022db483f5053784"
+                  ExeCommand="--after-install" Return="asyncNoWait" />
+    <UI>
+      <DialogRef Id="BatteryOptionsDlg" />
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="BatteryOptionsDlg"
+               Order="10" Condition="WIXUI_DONTVALIDATEPATH OR WIXUI_INSTALLDIR_VALID=&quot;1&quot;" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="BatteryOptionsDlg"
+               Order="10" Condition="NOT Installed" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchBatteryTray"
+               Order="1" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX=&quot;1&quot; AND NOT Installed AND NOT BATTERYTRAYTEST" />
+    </UI>
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="UserPrograms" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="battery-tray" />
+        <Directory Id="LEGACYINSTALLDIR" Name="multi-tray" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppMenuFolder" Name="battery-tray" />
+    </StandardDirectory>
+    <Feature Id="MainFeature" Title="battery-tray" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="AppShortcuts" />
+      <ComponentRef Id="LegacyFiles" />
+      <ComponentRef Id="LegacyRegistration" />
+      <ComponentRef Id="InstallState" />
+      <ComponentRef Id="DesktopShortcut" />
+      <ComponentRef Id="StartupEnabled" />
+      <ComponentRef Id="StartupDisabled" />
+    </Feature>
+    <Component Id="AppShortcuts" Directory="AppMenuFolder" Guid="*"
+               Condition="NOT BATTERYTRAYTEST">
+      <Shortcut Id="AppShortcut" Name="battery-tray" Target="[INSTALLFOLDER]battery-tray.exe"
+                WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
+      <Shortcut Id="UninstallShortcut" Name="卸载 battery-tray" Target="[System64Folder]msiexec.exe"
+                Arguments="/x [ProductCode]" />
+      <RemoveFolder Id="RemoveAppMenu" On="uninstall" />
+      <RegistryValue Root="HKCU" Key="$(var.InstallerRegistryKey)" Name="Shortcuts"
+                     Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+    <Component Id="LegacyFiles" Directory="INSTALLFOLDER" Guid="*">
+      <RemoveFile Id="OldExe" Name="multi-tray.exe" Directory="LEGACYINSTALLDIR" On="install" />
+      <RemoveFile Id="OldDll" Name="multi-tray.dll" Directory="LEGACYINSTALLDIR" On="install" />
+      <RemoveFile Id="OldDeps" Name="multi-tray.deps.json" Directory="LEGACYINSTALLDIR" On="install" />
+      <RemoveFile Id="OldRuntime" Name="multi-tray.runtimeconfig.json" Directory="LEGACYINSTALLDIR" On="install" />
+      <RemoveFile Id="OldPdb" Name="multi-tray.pdb" Directory="LEGACYINSTALLDIR" On="install" />
+      <RemoveFile Id="OldUninstaller" Name="unins000.exe" Directory="LEGACYINSTALLDIR" On="install" />
+      <RemoveFile Id="OldUninstallData" Name="unins000.dat" Directory="LEGACYINSTALLDIR" On="install" />
+      <RemoveFile Id="OldUninstallMessages" Name="unins000.msg" Directory="LEGACYINSTALLDIR" On="install" />
+      <RemoveFile Id="OldIcon" Name="app.ico" Directory="LEGACYINSTALLDIR" On="install" />
+      <RemoveFile Id="OldPng" Name="app.png" Directory="LEGACYINSTALLDIR" On="install" />
+      <RemoveFile Id="OldNative" Name="mouse-tray.exe" Directory="LEGACYINSTALLDIR" On="install" />
+      <RemoveFile Id="OldSlot" Name="mouse-tray.slot-hint" Directory="LEGACYINSTALLDIR" On="install" />
+      <RemoveFile Id="OldLicense" Name="LICENSE" Directory="LEGACYINSTALLDIR" On="install" />
+      <RemoveFile Id="OldReadme" Name="使用说明.txt" Directory="LEGACYINSTALLDIR" On="install" />
+      <RemoveFile Id="OldFont" Name="lucide.ttf" Property="LEGACYFONTDIR" On="install" />
+      <RemoveFolder Id="OldFontFolder" Property="LEGACYFONTDIR" On="install" />
+      <RemoveFolder Id="OldProgramFolder" Directory="LEGACYINSTALLDIR" On="install" />
+      <RegistryValue Root="HKCU" Key="$(var.InstallerRegistryKey)" Name="LegacyCleanup"
+                     Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+    <Component Id="LegacyRegistration" Directory="INSTALLFOLDER" Guid="*"
+               Condition="NOT BATTERYTRAYTEST">
+      <RemoveFile Id="OldMenuShortcut" Name="multi-tray.lnk" Directory="ProgramMenuFolder" On="install" />
+      <RemoveFile Id="OldDesktopShortcut" Name="multi-tray.lnk" Directory="DesktopFolder" On="install" />
+      <RemoveRegistryKey Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\multi-tray_is1"
+                         Action="removeOnInstall" />
+      <RegistryValue Root="HKCU" Key="$(var.InstallerRegistryKey)" Name="Installed"
+                     Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+    <Component Id="InstallState" Directory="INSTALLFOLDER" Guid="*">
+      <RegistryValue Root="HKCU" Key="$(var.InstallerRegistryKey)" Name="InstallPath"
+                     Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+      <RegistryValue Root="HKCU" Key="$(var.InstallerRegistryKey)" Name="LegacyPath"
+                     Type="string" Value="[LEGACYINSTALLDIR]" />
+      <RegistryValue Root="HKCU" Key="$(var.InstallerRegistryKey)" Name="TestMode"
+                     Type="string" Value="[BATTERYTRAYTEST]" />
+      <RegistryValue Root="HKCU" Key="$(var.InstallerRegistryKey)" Name="DesktopShortcutChoice"
+                     Type="string" Value="[DESKTOPSHORTCUT]" />
+      <RegistryValue Root="HKCU" Key="$(var.InstallerRegistryKey)" Name="PendingAutostart"
+                     Type="string" Value="[AUTOSTART]" />
+    </Component>
+    <Component Id="DesktopShortcut" Directory="DesktopFolder" Guid="*" Transitive="yes"
+               Condition="DESKTOPSHORTCUT=&quot;1&quot;">
+      <Shortcut Id="DesktopAppShortcut" Name="$(var.DesktopShortcutName)"
+                Target="[INSTALLFOLDER]battery-tray.exe" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
+      <RegistryValue Root="HKCU" Key="$(var.InstallerRegistryKey)" Name="DesktopShortcutInstalled"
+                     Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+    <Component Id="StartupEnabled" Directory="INSTALLFOLDER" Guid="*" Transitive="yes"
+               Condition="AUTOSTART=&quot;1&quot;">
+      <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                     Name="$(var.StartupValueName)" Type="string" Value="&quot;[INSTALLFOLDER]battery-tray.exe&quot;"
+                     KeyPath="yes" />
+    </Component>
+    <Component Id="StartupDisabled" Directory="INSTALLFOLDER" Guid="*" Transitive="yes"
+               Condition="AUTOSTART&lt;&gt;&quot;1&quot;">
+      <RemoveRegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                           Name="$(var.StartupValueName)" />
+      <RegistryValue Root="HKCU" Key="$(var.InstallerRegistryKey)" Name="StartupDisabled"
+                     Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+  </Package>
+</Wix>

@@ -39,7 +39,7 @@ SUSPECT = re.compile("[" + "".join(f"\\u{c:04X}" for c in _SIGNATURE_CODEPOINTS)
 # literals, and the file's purpose is to describe mojibake.
 SELF = os.path.join("tools", "check_encoding.py")
 
-TEXT_EXT = (".csproj", ".cs", ".md", ".py", ".bat", ".json", ".txt", ".yml", ".yaml")
+TEXT_EXT = (".csproj", ".cs", ".md", ".py", ".bat", ".json", ".txt", ".yml", ".yaml", ".wxs")
 
 
 def self_test():

@@ -1,0 +1,32 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Fragment>
+    <UI>
+      <Dialog Id="BatteryOptionsDlg" Width="370" Height="270" Title="[ProductName] 安装" NoMinimize="yes">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="yes" Text="WixUI_Bmp_Banner" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="330" Height="15" Transparent="yes" NoPrefix="yes"
+                 Text="{\WixUI_Font_Title}安装选项" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="320" Height="15" Transparent="yes" NoPrefix="yes"
+                 Text="选择 battery-tray 的启动方式和快捷方式。" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="Autostart" Type="CheckBox" X="25" Y="76" Width="320" Height="18"
+                 Property="AUTOSTART" CheckBoxValue="1" Text="开机自动启动 battery-tray（仅当前用户）" />
+        <Control Id="AutostartNote" Type="Text" X="41" Y="99" Width="300" Height="24" NoPrefix="yes"
+                 Text="登录 Windows 后在托盘中显示设备电量，也可在软件设置中随时关闭。" />
+        <Control Id="DesktopShortcut" Type="CheckBox" X="25" Y="141" Width="320" Height="18"
+                 Property="DESKTOPSHORTCUT" CheckBoxValue="1" Text="创建桌面快捷方式" />
+        <Control Id="DesktopNote" Type="Text" X="41" Y="164" Width="300" Height="24" NoPrefix="yes"
+                 Text="在当前用户的桌面添加 battery-tray 图标。开始菜单入口会自动创建。" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+          <Publish Event="NewDialog" Value="InstallDirDlg" />
+        </Control>
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)">
+          <Publish Event="NewDialog" Value="VerifyReadyDlg" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+    </UI>
+  </Fragment>
+</Wix>

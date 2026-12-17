@@ -46,6 +46,8 @@ int RunOnce(bool allDevices = false) {
         // 免得使用者以为这是设备直报的精确值。
         if (reading.percentInferred)
             util::Print(u8"（推算）");
+        if (allDevices && reading.deviceType >= 0)
+            util::Print(" · [type=%d]", reading.deviceType);
         util::Print(u8"\n");
     }
     return 0;

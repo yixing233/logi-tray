@@ -12,15 +12,12 @@ namespace BatteryTray;
 /// <summary>
 /// 协议解析层自检。
 ///
-/// 为什么需要它：本机三台设备对厂商私有帧都不应答（实测记录见 README），
-/// 因此整条读取链路无法用真机验证。这个自检把**不需要硬件的那一半**
-/// ——字节到电量的换算——用合成帧做穷尽验证，包括：
+/// 使用公开采样与合成帧验证字节到电量的换算，包括：
 ///   * 正常帧
 ///   * 边界值（0、100、101、255）
 ///   * 非法帧（错帧头、长度不足、null）
 ///   * 已知会误判的形态（例如 ATK 协议 2 的响应头校验）
 ///   * 通知去重逻辑
-/// 这样「读不到」只可能来自设备无应答，而不会来自解析写错。
 /// </summary>
 public static class ProtocolTests
 {
@@ -39,6 +36,8 @@ public static class ProtocolTests
         Console.WriteLine(new string('=', 66));
 
         TestMchose();
+        TestDeviceProfiles();
+        TestBluetoothBattery();
         TestAtk1();
         TestAtk2();
         TestEchoRejection();
@@ -46,11 +45,20 @@ public static class ProtocolTests
         TestAtkKeyboardSequence();
         TestLevelText();
         TestNotifyDedup();
+        TestNotificationPolicy();
+        TestTimeInput();
         TestBatteryHistory();
+        TestDevicePresence();
         TestUpdateChecker();
         TestReaderOutputDetection();
         TestWiredDeviceExclusion();
         TestAppIdentityMigration();
+        TestInstallerStartupChoice();
+        TestBatteryTimeline();
+        TestBatteryTrend();
+        TestTrayPromotion();
+        TestCapsulePlacement();
+        TestDevelopmentMode();
 
         Console.WriteLine(new string('=', 66));
         Console.WriteLine($"通过 {_passed} 项，失败 {_failed} 项");
@@ -66,7 +74,625 @@ public static class ProtocolTests
         return 1;
     }
 
-    // ───────────── 读取器输出判定（决定要不要重试）─────────────
+    private static void TestDeviceProfiles()
+    {
+        Console.WriteLine("\n[型号、接口与电量报文]");
+        static BatteryReply? Read(BatteryProtocol protocol, string hex, ushort pid = 0) =>
+            ProfileProtocol.Parse(protocol, pid, ProfileProtocol.Request(protocol), Convert.FromHexString(hex.Replace(" ", "")));
+
+        // mouse_tray: Nordic 52 / 54 and L7 Pro captures. Battery Hub: R9 issue 386, V9 Turbo issue 442.
+        Check("Compx 35%", Read(BatteryProtocol.CompxMouse, "08 04 00 00 00 02 23 00 0E 94 00 00 00 00 00 00 82") == new BatteryReply(35, false));
+        Check("Compx 校验失败", Read(BatteryProtocol.CompxMouse, "08 04 00 00 00 02 23 00 0E 94 00 00 00 00 00 00 83") == null);
+        Check("ATK Zero", Read(BatteryProtocol.BitMouse, "08 72 00 3A 00 07 01 64 16 11") == new BatteryReply(100, null));
+        Check("ATK Zero 离线缓存", Read(BatteryProtocol.BitMouse, "08 72 01 3A 00 07 01 64 16 11") == null);
+        Check("NearLink 电量", Read(BatteryProtocol.NearLink, "04 01 00 1A 00 00 00 00 36 01") == new BatteryReply(54, true));
+        Check("Holtek 无编号充电帧", Read(BatteryProtocol.Holtek, "00 82 00 00 00 00 00 00 00 BC 01") == new BatteryReply(60, true));
+        Check("Holtek 断线丢弃旧电量", Read(BatteryProtocol.Holtek, "00 82 00 00 00 00 00 00 00 BC 00") is { Percent: -1 });
+        Check("Falcon3 充电状态未知", Read(BatteryProtocol.VgnMouse, "A0 02 25 4D") == new BatteryReply(77, null));
+        Check("VGN King 电量", Read(BatteryProtocol.VgnKing, "20 11 00 28 01 00 01 00 08 00 00 00 00 00 00 00 00 20") == new BatteryReply(32, null));
+        Check("V98 Pro V4", Read(BatteryProtocol.VgnKeyboard, "09 87 00 00 01 00 02 64 10") == new BatteryReply(100, true));
+        Check("G3 V2 无编号报告", Read(BatteryProtocol.Yjx, "00 AA 30 00 00 00 00 00 00 50 00") == new BatteryReply(80, false));
+        Check("G3 V2 区分离线和电量回复", ProfileProtocol.YjxConnected([0, 0xAA, 0xED, 0, 0, 0, 0, 0, 0, 1]) == false &&
+            ProfileProtocol.YjxConnected([0xAA, 0xED, 0, 0, 0, 0, 0, 0, 2]) == true &&
+            ProfileProtocol.YjxConnected([0xAA, 0x30, 0, 0, 0, 0, 0, 0, 1]) == null);
+        Check("Realtek 反码电量", Read(BatteryProtocol.Realtek, "11 F9 00 00 00 00 00 00 00 00 00 BE FE") == new BatteryReply(65, true));
+        Check("迈从新款鼠标", Read(BatteryProtocol.MchoseMouse, "4D 01 01 00 00 09 00 00 08 00 00 00 00 00 00 00 00 00 00 02 64") == new BatteryReply(100, false));
+        var keyboard = new byte[42];
+        keyboard[1] = 0xAA;
+        keyboard[2] = 5;
+        keyboard[41] = 0x9E;
+        Check("迈从共享键盘接收器", ProfileProtocol.Parse(BatteryProtocol.MchoseKeyboard, 0x3033,
+            ProfileProtocol.Request(BatteryProtocol.MchoseKeyboard), keyboard) == new BatteryReply(30, true));
+        Check("L7 Pro 推送", Read(BatteryProtocol.RealtekPush, "13 1D FE FE FF A2 FD FD F9 D9 B3 C8 DF AF 8D 90") == new BatteryReply(93, false));
+        Check("R9 主动查询", Read(BatteryProtocol.McHeadset, "55 AA 01 01 03 00 01 0B 01 4B 42") == new BatteryReply(75, false));
+        Check("R9 充电推送", Read(BatteryProtocol.McHeadset, "55 AA 01 01 03 00 04 22 01 CB EE") == new BatteryReply(75, true));
+        Check("R9 休眠", Read(BatteryProtocol.McHeadset, "55 AA 01 01 03 00 04 22 00 FF DB") is { Percent: -1 });
+        Check("R9 EQ 无关帧", Read(BatteryProtocol.McHeadset, "55 AA 01 01 02 00 01 0C 00 0E") == null);
+        Check("V9 Turbo", Read(BatteryProtocol.MchoseHeadset, "55 65 32 02") == new BatteryReply(50, false));
+        Check("V9 Turbo 休眠", Read(BatteryProtocol.MchoseHeadset, "55 65 00 1A") is { Percent: -1 });
+        Check("K87 V3 匹配序号", Read(BatteryProtocol.Qhw, "4D 01 03 02 04 09 00 01 01 5E") == new BatteryReply(94, true));
+        Check("K87 V3 过期应答", Read(BatteryProtocol.Qhw, "4D 01 03 02 04 09 00 02 01 5E") == null);
+        Check("G733 0AFE 插值", Read(BatteryProtocol.G733, "11 FF 08 0A 0E B8 03", 0x0AFE) == new BatteryReply(50, true, true));
+        Check("G733 不混用曲线", Read(BatteryProtocol.G733, "11 FF 08 0A 0E B8 03", 0x0AB5) is { Percent: < 40 });
+        Check("G PRO X 2 忽略确认帧", Read(BatteryProtocol.GProX2, "51 03 00 00 00 00 00 00 04 00 40 00 02") == null);
+        Check("G PRO X 2", Read(BatteryProtocol.GProX2, "51 0B 00 00 00 00 00 00 04 00 40 00 02") == new BatteryReply(64, true));
+        Check("G325 使用显示电量", Read(BatteryProtocol.G325, "50 23 0B 00 03 10 00 06 00 07 0A 08 41 02") == new BatteryReply(65, true));
+        var g735 = ProfileProtocol.Request(BatteryProtocol.G735);
+        var f2 = Convert.FromHexString("F200000C1E8240000000000000000000060B480002");
+        Check("G735 忽略未匹配的功能编号", ProfileProtocol.Parse(BatteryProtocol.G735, 0x0AD8, g735, f2) == null);
+        g735[16] = 6;
+        Check("G735 动态电量功能编号", ProfileProtocol.Parse(BatteryProtocol.G735, 0x0AD8, g735, f2) == new BatteryReply(72, true));
+        Check("Compx 键盘", Read(BatteryProtocol.CompxKeyboard, "13 4A 01 00 02 40 10 00 00 00 00 00 00 00 00 00 00 00 00 B0") == new BatteryReply(64, true));
+        Check("罗技键盘分类", LogitechProvider.GuessKind("G915 TKL") == DeviceKind.Keyboard &&
+            LogitechProvider.GuessKind("MX Keys Mini") == DeviceKind.Keyboard && LogitechProvider.GuessKind("MX Master 3S") == DeviceKind.Mouse);
+        Check("未知型号使用通用图标", DeviceKindResolver.FromName("设备 #1") == DeviceKind.Other &&
+            DeviceKindResolver.FromName("ATK 设备") == DeviceKind.Other);
+        Check("鼠标名称回退", new[] { "G304", "G305 LIGHTSPEED", "MX Anywhere 3S", "PRO X Wireless", "PRO X SUPERLIGHT 2" }
+            .All(name => DeviceKindResolver.FromName(name) == DeviceKind.Mouse));
+        Check("键盘与耳机名称回退", DeviceKindResolver.FromName("G913 TKL") == DeviceKind.Keyboard &&
+            DeviceKindResolver.FromName("ATK Z87 Dongle") == DeviceKind.Keyboard &&
+            DeviceKindResolver.FromName("PRO X Wireless Headset") == DeviceKind.Headset);
+        var typed = LogitechProvider.ParseReaderOutput("MX Mouse: 15% · 放电中 · [type=0]\n" +
+            "设备 #2: 42% · 充电中（推算） · [type=3]\n" +
+            "MX Keys: 50% · 放电中 · [type=6]", []);
+        Check("HID++ 上报类型优先且保留状态", typed is
+            [{ Name: "MX Mouse", Kind: DeviceKind.Keyboard, Percent: 15, StatusText: "放电中" },
+             { Name: "设备 #2", Kind: DeviceKind.Mouse, Percent: 42, IsCharging: true, IsEstimated: true },
+             { Name: "MX Keys", Kind: DeviceKind.Other }] && typed.All(r => !r.Name.Contains("type=")));
+        Check("HID++ 数字键盘与指点设备分类", DeviceKindResolver.FromHidpp(2, "") == DeviceKind.Keyboard &&
+            new[] { 3, 4, 5 }.All(type => DeviceKindResolver.FromHidpp(type, "") == DeviceKind.Mouse) &&
+            DeviceKindResolver.FromHidpp(99, "Mouse") == DeviceKind.Other);
+        Check("兼容旧读取器且保留未知类型", LogitechProvider.ParseReaderOutput(
+            "PRO X Wireless: 88% · 放电中\n设备 #2: 34% · 未知 (0x12)", []) is
+            [{ Kind: DeviceKind.Mouse }, { Kind: DeviceKind.Other, ChargeStateKnown: false }]);
+        Check("HID 接口类别优先", DeviceKindResolver.FromHid([new() { UsagePage = 1, Usage = 2 }], "设备") == DeviceKind.Mouse &&
+            DeviceKindResolver.FromHid([new() { UsagePage = 1, Usage = 6 }], "设备") == DeviceKind.Keyboard &&
+            DeviceKindResolver.FromHid([new() { UsagePage = 0xFF00, Usage = 1 }], "设备") == DeviceKind.Other);
+        Check("HID 复合接口不混淆类别", DeviceKindResolver.FromHid(
+            [new() { UsagePage = 1, Usage = 2 }, new() { UsagePage = 1, Usage = 6 }], "设备") == DeviceKind.Other);
+        var receiver = new Hid.HidInterface { VendorId = 0x373B, ProductId = 0x1031, UsagePage = 0xFF02, Usage = 2 };
+        var cable = new Hid.HidInterface { VendorId = 0x373B, ProductId = 0x102E, UsagePage = 0xFF02, Usage = 2 };
+        var headset = new Hid.HidInterface { VendorId = 0x3837, ProductId = 0x6013, UsagePage = 0xFF07, Usage = 0x0222 };
+        var mediaKeys = new Hid.HidInterface { VendorId = 0x373B, ProductId = 0x1031, UsagePage = 0x0C, Usage = 1 };
+        var unknown = new Hid.HidInterface { VendorId = 0x3837, ProductId = 0xFFFF, UsagePage = 0xFF07, Usage = 0x0222 };
+        var queried = new List<Hid.HidInterface>();
+        var devices = ProfileReader.Read("atk", [mediaKeys, receiver, cable, headset, unknown], (d, _) =>
+        {
+            queried.Add(d);
+            return new BatteryReply(56, true);
+        });
+        Check("合并同一鼠标的充电线和接收器且优先有线", devices is [{ Name: "ATK F1 Ultimate", Kind: DeviceKind.Mouse,
+            Percent: 56, IsCharging: true }] && queried.SequenceEqual([cable]));
+        var wireless = ProfileReader.Read("atk", [mediaKeys, receiver, headset], (d, _) =>
+            d == receiver ? new BatteryReply(41, false) : null);
+        Check("拔线后沿用设备历史标识", wireless.Count == 1 && devices.Count == 1 && devices[0].Key == wireless[0].Key);
+        receiver.ProductName = "2.4G Receiver";
+        var fallback = ProfileReader.Read("atk", [cable, receiver], (d, _) =>
+            d == cable ? throw new IOException() : new BatteryReply(40, false));
+        Check("有线接口失效回退接收器，频率不当型号", fallback is [{ Name: "ATK F1 Ultimate", Percent: 40 }]);
+        var g535 = new Hid.HidInterface { VendorId = 0x046D, ProductId = 0x0AC4, UsagePage = 0x0C, Usage = 1, Path = "hid&mi_03&col01" };
+        var estimated = ProfileReader.Read("logitech", [g535], (_, _) => new BatteryReply(65, false, true));
+        g535.Path = "hid&mi_02&col01";
+        Check("G535 仅回退到接口 3，保留电量推算标志", estimated is [{ IsEstimated: true, Percent: 65 }] &&
+            ProfileReader.Read("logitech", [g535], (_, _) => null).Count == 0);
+        var sleeping = ProfileReader.Read("mchose", [mediaKeys, receiver, headset, unknown], (_, _) => null);
+        Check("读取器仅匹配所属品牌和已知接口", sleeping is [{ Name: "MCHOSE R9", Kind: DeviceKind.Headset, IsOnline: false }]);
+        Check("区分接收器超时、休眠应答与断线帧", sleeping.Single().Reason == OfflineReason.NoResponse &&
+            ProfileReader.Read("atk", [receiver], (_, _) => new BatteryReply(-1, null)).Single().IsSleeping &&
+            ProfileReader.Read("mchose", [headset], (_, _) => new BatteryReply(-1, null)).Single().Reason == OfflineReason.Disconnected);
+        var history = new Dictionary<string, BatteryHistory.Entry>();
+        BatteryHistory.ApplyTo(history, devices, DateTime.Now);
+        BatteryHistory.ApplyTo(history, sleeping, DateTime.Now);
+        Check("USB 设备历史互相隔离", sleeping is [{ LastKnownPercent: -1 }] &&
+            BatteryTimeline.ResolveKey(new() { [devices.Single().Key] = new() }, sleeping[0]) == sleeping[0].Key);
+        var otherMouse = new Hid.HidInterface { VendorId = 0x373B, ProductId = 0x11D9, UsagePage = 0xFF02, Usage = 2,
+            ProductName = "ATK A9 Ultimate Dongle" };
+        var offline = ProfileReader.Read("atk", [otherMouse], (_, _) => null);
+        BatteryHistory.ApplyTo(history, offline, DateTime.Now);
+        Check("同品牌另一设备休眠不引用首台鼠标电量", offline is [{ Name: "ATK A9 Ultimate", LastKnownPercent: -1 }]);
+        Console.WriteLine($"型号表已注册 {DeviceProfiles.ProductCount} 个 USB VID:PID，{DeviceProfiles.ProfileCount} 组配置，" +
+            $"{Enum.GetValues<BatteryProtocol>().Length} 个协议分支");
+        foreach (var protocol in Enum.GetValues<BatteryProtocol>())
+        {
+            var request = ProfileProtocol.Request(protocol);
+            var echo = new byte[271];
+            request.CopyTo(echo, 0);
+            Check($"{protocol} 回显不会产生电量", ProfileProtocol.Parse(protocol, 0, request, echo) is not { Percent: >= 0 });
+        }
+    }
+
+    private static void TestBluetoothBattery()
+    {
+        Console.WriteLine("\n[蓝牙 GATT 电量]");
+        using var cancel = new CancellationTokenSource();
+        var pending = new TaskCompletionSource<BluetoothBatteryProvider.Level?>();
+        var calls = new List<string>();
+        Task<BluetoothBatteryProvider.Level?> Read(BluetoothBatteryProvider.Endpoint endpoint, CancellationToken token)
+        {
+            calls.Add(endpoint.Id);
+            if (endpoint.Id == "denied") throw new UnauthorizedAccessException();
+            if (endpoint.Id == "slow")
+            {
+                cancel.Cancel();
+                return pending.Task;
+            }
+            var level = endpoint.Id switch
+            {
+                "first" => new BluetoothBatteryProvider.Level(0, DeviceKind.Mouse),
+                "second" => new BluetoothBatteryProvider.Level(100, DeviceKind.Other),
+                _ => new BluetoothBatteryProvider.Level(255, DeviceKind.Other)
+            };
+            return Task.FromResult<BluetoothBatteryProvider.Level?>(level);
+        }
+        var results = BluetoothBatteryProvider.ReadPairedAsync([
+            new("first", "同名", true), new("FIRST", "重复", true), new("denied", "无权限", true),
+            new("second", "同名", true), new("sleep", "Keyboard", false), new("invalid", "未知", true),
+            new("slow", "超时", true)], Read, cancel.Token).GetAwaiter().GetResult();
+        pending.SetResult(new(13, DeviceKind.Other));
+        Check("只读取已连接设备，同一配对标识只查一次", calls.SequenceEqual(["first", "denied", "second", "invalid", "slow"]));
+        Check("GATT 读取失败、异常值及超时均不产生在线电量", results.Count == 6 &&
+            results.Where(r => !r.IsOnline).All(r => r.Percent == -1) && results.Count(r => r.IsOnline) == 2);
+        Check("区分蓝牙断开和 GATT 暂无响应", results[3].Reason == OfflineReason.Disconnected &&
+            results[1].Reason == OfflineReason.NoResponse && results[5].Reason == OfflineReason.NoResponse);
+        var first = results[0];
+        Check("GATT 同名设备区分标识，百分比端点有效", first.Key != results[2].Key && first.Percent == 0 && results[2].Percent == 100);
+        Check("GATT 保留设备种类和未知充电状态", first.Kind == DeviceKind.Mouse && !first.ChargeStateKnown &&
+            !first.IsEstimated && first.StatusText == BatteryStatusText.ChargeUnknown);
+        Check("GATT 低电量提醒", NotificationPolicy.Evaluate(first, new(), new(), DateTime.Now).Kind == BatteryAlertKind.Critical);
+        var alerts = new Dictionary<string, NotificationPolicy.TrackedAlert> { [first.Key] = new(1, DateTime.Now, null) };
+        Check("GATT 充电状态未知也遵守提醒冷却", NotificationPolicy.Evaluate(first, new(), alerts, DateTime.Now).Kind == BatteryAlertKind.None);
+        var history = new Dictionary<string, BatteryHistory.Entry>();
+        BatteryHistory.ApplyTo(history, [first, results[3]], DateTime.Now);
+        Check("蓝牙休眠只匹配相同设备", !results[3].HasLastKnown &&
+            BatteryTimeline.ResolveKey(new() { [first.Key] = [] }, results[3]) == results[3].Key);
+        var offline = BluetoothBatteryProvider.ReadPairedAsync([new("FIRST", "重命名", false)], Read,
+            CancellationToken.None).GetAwaiter().GetResult().Single();
+        BatteryHistory.ApplyTo(history, [offline], DateTime.Now);
+        Check("改名后保留同一蓝牙设备的上次电量", offline is { LastKnownPercent: 0, Percent: -1, IsOnline: false });
+    }
+
+    private static void TestDevicePresence()
+    {
+        Console.WriteLine("\n[短暂掉读与断连确认]");
+        var now = new DateTime(2026, 12, 15, 10, 0, 0, DateTimeKind.Local);
+        var live = new DeviceReading { Key = "usb:one", Name = "同名设备", IsOnline = true, Percent = 8, UpdatedAt = now };
+        var peer = new DeviceReading { Key = "usb:two", Name = live.Name, IsOnline = true, Percent = 65, UpdatedAt = now };
+        var retry = new List<DeviceReading> { peer };
+        DevicePresence.Reconcile([live, peer], retry, now.AddMinutes(2));
+        var missing = retry.Single(r => r.Key == live.Key);
+        Check("设备漏枚举仅保留本机上次读数和排序", missing is { IsRetrying: true, IsOnline: false, Percent: -1,
+            DisplayPercent: 8 } && missing.LastKnownAt == now && TaskbarCapsule.OrderByPriority(retry)[0] == missing && peer.Percent == 65);
+        Check("重试期间不触发提醒", NotificationPolicy.Evaluate(missing, new(), new(), now).Kind == BatteryAlertKind.None);
+        var data = new TimelineData();
+        BatteryTimeline.Record(data, [live, peer], now);
+        BatteryTimeline.Record(data, retry, now.AddMinutes(2));
+        Check("单次超时不写缓存电量或离线断点", data.Samples[live.Key] is [{ Percent: 8 }]);
+        DevicePresence.Reconcile(retry, [live, peer], now.AddMinutes(2).AddSeconds(2));
+        BatteryTimeline.Record(data, [live, peer], now.AddMinutes(2).AddSeconds(2));
+        Check("复查成功即可继续放电段", data.Samples[live.Key] is [{ Percent: 8 }, { Percent: 8 }] &&
+            data.Days[live.Key][0].DischargeTicks == TimeSpan.FromSeconds(122).Ticks);
+        var noResponse = new DeviceReading { Key = live.Key, Name = live.Name };
+        DevicePresence.Reconcile([live], [noResponse], now.AddMinutes(2.5));
+        Check("接口在但读取失败也会复查", noResponse.IsRetrying && noResponse.SummaryLine.Contains("上次 8%"));
+        var lost = new List<DeviceReading>();
+        DevicePresence.Reconcile([noResponse], lost, now.AddMinutes(2.6));
+        BatteryTimeline.Record(data, lost, now.AddMinutes(2.6));
+        Check("复查仍未发现设备则移除并切断放电段", lost.Count == 0 && data.Samples[live.Key][^1].Percent == -1);
+        DevicePresence.Reconcile([live], lost, now.AddHours(1));
+        Check("长时间待机后不保留旧读数", lost.Count == 0);
+        var asleep = new DeviceReading { Key = live.Key, Reason = OfflineReason.Sleeping };
+        var disconnected = new DeviceReading { Key = peer.Key, Reason = OfflineReason.Disconnected };
+        DevicePresence.Reconcile([live, peer], [asleep, disconnected], now.AddSeconds(1));
+        Check("明确休眠或断开不重试", asleep.IsSleeping && disconnected.StateLabel == "已断开" &&
+            asleep.DisplayPercent == -1 && disconnected.DisplayPercent == -1);
+        var history = new Dictionary<string, BatteryHistory.Entry>();
+        BatteryHistory.ApplyTo(history, [live], now);
+        bool save = BatteryHistory.ApplyTo(history, [live], now.AddMinutes(9));
+        BatteryHistory.ApplyTo(history, [asleep], now.AddMinutes(9.5));
+        Check("相同电量的最后时间准确且保持写盘节流", !save && asleep.LastKnownAt == now.AddMinutes(9) &&
+            BatteryHistory.ApplyTo(history, [live], now.AddMinutes(10)));
+    }
+
+    private static void TestBatteryTimeline()
+    {
+        Console.WriteLine("\n[按设备历史与续航预测]");
+        var now = new DateTimeOffset(2026, 12, 13, 12, 0, 0, TimeSpan.FromHours(8));
+        var reading = new DeviceReading { Key = "logitech:mouse", Percent = 88, IsOnline = true };
+        var samples = Enumerable.Range(0, 73).Select(i => new BatterySample(now.AddHours(-6).AddMinutes(i * 5), 100 - i / 6, false)).ToList();
+        var result = BatteryTimeline.Analyze(samples, reading, now);
+        Check("连续放电：每小时 2%", Math.Abs((result.RatePerHour ?? 0) - 2) < 0.001);
+        CheckEq("连续放电：剩余 44 小时", result.RemainingHours, (double?)44);
+        CheckEq("足够长的放电段置信度高", result.Confidence, "高");
+        CheckEq("固定 24 个小时桶", result.Hours.Count, 24);
+        CheckEq("记录最低电量", result.MinPercent, 88);
+        CheckEq("记录最高电量", result.MaxPercent, 100);
+        Check("采样前的小时保持空白", result.Hours[0].Percent == -1);
+        Check("跨时区以同一时刻分析", BatteryTimeline.Analyze(samples, reading, now.ToUniversalTime()).RatePerHour == result.RatePerHour);
+        reading.IsCharging = true;
+        CheckEq("充电时暂停预测", BatteryTimeline.Analyze(samples, reading, now).RemainingHours, null);
+        reading.IsCharging = false;
+        reading.ChargeStateKnown = false;
+        CheckEq("未知充电状态暂停预测", BatteryTimeline.Analyze(samples, reading, now).RemainingHours, null);
+        reading.ChargeStateKnown = true;
+        reading.IsOnline = false;
+        reading.Percent = -1;
+        var sleeping = BatteryTimeline.Analyze(samples, reading, now.AddHours(3));
+        CheckEq("离线不预测", sleeping.RemainingHours, null);
+        Check("休眠桶延续最后电量", sleeping.Hours[^1].Percent == 88 && !sleeping.Hours[^1].HasReading);
+        Check("分析不改写当前电量", reading.Percent == -1);
+        reading.IsOnline = true;
+        reading.Percent = 88;
+        CheckEq("长读数间断不跨段估算", BatteryTimeline.Analyze(samples, reading, now.AddMinutes(11)).RemainingHours, null);
+        var interrupted = samples.Append(new BatterySample(now.AddMinutes(-1), -1, null)).ToList();
+        CheckEq("短离线也切断放电段", BatteryTimeline.Analyze(interrupted, reading, now).RemainingHours, null);
+        var charging = samples.Append(new BatterySample(now.AddMinutes(-1), 88, true)).ToList();
+        CheckEq("曾充电后重新积累", BatteryTimeline.Analyze(charging, reading, now).RemainingHours, null);
+        reading.Percent = 90;
+        CheckEq("电量回升切断放电段", BatteryTimeline.Analyze(samples, reading, now).RemainingHours, null);
+        reading.Percent = 88;
+        CheckEq("单一样本不预测", BatteryTimeline.Analyze(samples.TakeLast(1).ToList(), reading, now).RemainingHours, null);
+        CheckEq("平坦电量不产生无穷续航", BatteryTimeline.Analyze(samples.Select(s => s with { Percent = 88 }).ToList(), reading, now).RemainingHours, null);
+        CheckEq("空记录没有电量区间", BatteryTimeline.Analyze(Array.Empty<BatterySample>(), reading, now).MinPercent, -1);
+        var second = samples.Select(s => s with { Percent = s.Percent - 20 }).ToList();
+        var other = new DeviceReading { Percent = 68, IsOnline = true, Key = "atk:keyboard" };
+        CheckEq("另一设备独立预测 34 小时", BatteryTimeline.Analyze(second, other, now).RemainingHours, (double?)34);
+        reading.Percent = 0;
+        var emptyBattery = samples.Select(s => s with { Percent = s.Percent - 88 }).ToList();
+        CheckEq("0% 真实读数的预计剩余为零", BatteryTimeline.Analyze(emptyBattery, reading, now).RemainingHours, (double?)0);
+        reading.Percent = 88;
+        var map = new Dictionary<string, List<BatterySample>> { ["logitech:mouse"] = samples };
+        var offline = new DeviceReading { Key = "logitech:unknown", Percent = -1 };
+        CheckEq("单设备休眠标识回退", BatteryTimeline.ResolveKey(map, offline), "logitech:mouse");
+        map["logitech:second"] = second;
+        CheckEq("多台同品牌不混用历史", BatteryTimeline.ResolveKey(map, offline), "logitech:unknown");
+        var missing = new TimelineData { Samples = { [reading.Key] = new(samples) } };
+        BatteryTimeline.Record(missing, Array.Empty<DeviceReading>(), now.AddMinutes(1));
+        CheckEq("拔掉接收器记录掉线", missing.Samples[reading.Key][^1].Percent, -1);
+        BatteryTimeline.Record(missing, new[] { reading }, now.AddMinutes(2));
+        CheckEq("短暂消失后重新积累", BatteryTimeline.Analyze(missing.Samples[reading.Key], reading, now.AddMinutes(2)).RemainingHours, null);
+        var placeholders = new TimelineData();
+        BatteryTimeline.Record(placeholders, new[] { offline }, now);
+        CheckEq("未曾读到的占位设备不挤占历史", placeholders.Samples.Count, 0);
+        var path = Path.Combine(Path.GetTempPath(), "battery-timeline-test-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(map));
+            var migrated = BatteryTimeline.Load(path, now, out bool needsSave);
+            var loaded = migrated.Samples;
+            Check("旧版采样迁移为日汇总并保存", needsSave && migrated.Days[reading.Key] is [{ MinPercent: 88, MaxPercent: 100, Drain: 12 }]);
+            File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(migrated));
+            var resumed = BatteryTimeline.Load(path, now, out bool rebuilt);
+            var next = new DeviceReading { Key = reading.Key, IsOnline = true, Percent = 87 };
+            BatteryTimeline.Record(resumed, [next], now.AddMinutes(1));
+            Check("同日重启只累计新降幅", !rebuilt && resumed.Days[reading.Key] is [{ Drain: 13, MinPercent: 87 }]);
+            var restored = BatteryTimeline.Load(path, now.AddDays(3), out _);
+            Check("重启后保留独立日汇总，原始样本按时清理", restored.Samples.Count == 0 && restored.Days.Count == 2 &&
+                restored.Days[reading.Key].SequenceEqual(migrated.Days[reading.Key]));
+            CheckEq("重启恢复两个独立设备", loaded.Count, 2);
+            CheckEq("重启保留采样时间", loaded["logitech:mouse"][0].At, samples[0].At);
+            CheckEq("重启后预测一致", BatteryTimeline.Analyze(loaded["logitech:mouse"], new DeviceReading { Percent = 88, IsOnline = true }, now).RemainingHours, (double?)44);
+            var oldDay = new BatteryDay(DateOnly.FromDateTime(now.Date), 10, 90) { Drain = 30, ChargeStarts = 2 };
+            var oldData = new TimelineData { Days = { [reading.Key] = [oldDay] }, Samples = { [reading.Key] =
+                [new(now.AddMinutes(-10), 20, false), new(now.AddMinutes(-8), 21, true), new(now, 30, false)] } };
+            File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(oldData));
+            var upgraded = BatteryTimeline.Load(path, now, out bool filled);
+            Check("旧日汇总只补充充电明细", filled && upgraded.Days[reading.Key] is [{ Drain: 30, ChargeStarts: 2,
+                LastCharge: { SawStart: true, SawEnd: true, StartPercent: 21, LastPercent: 30 } }]);
+            File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(upgraded));
+            var saved = BatteryTimeline.Load(path, now.AddDays(3), out _);
+            Check("原始样本过期后仍保留充电时长和电量", saved.Samples.Count == 0 &&
+                saved.Days[reading.Key].SequenceEqual(upgraded.Days[reading.Key]));
+            File.WriteAllText(path, "corrupt fixture");
+            CheckEq("坏历史文件降级为空", BatteryTimeline.Load(path, now, out _).Samples.Count, 0);
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+        var oversized = new Dictionary<string, List<BatterySample>>
+        {
+            ["test"] = Enumerable.Range(0, 7000).Select(i => new BatterySample(now.AddSeconds(-i), 50, false)).ToList(),
+            ["old"] = new() { new(now.AddHours(-49), 60, false) },
+            ["future"] = new() { new(now.AddHours(1), 60, false) },
+            ["invalid"] = new() { new(now, 101, false) }
+        };
+        BatteryTimeline.Prune(new TimelineData { Samples = oversized }, now);
+        CheckEq("每台设备样本有上限", oversized["test"].Count, BatteryTimeline.MaxSamples);
+        CheckEq("清理过期、未来、非法读数", oversized.Count, 1);
+        var many = Enumerable.Range(0, 70).ToDictionary(i => "test:" + i, i => new List<BatterySample> { new(now.AddMinutes(-i), 50, false) });
+        BatteryTimeline.Prune(new TimelineData { Samples = many }, now);
+        CheckEq("设备数量有上限", many.Count, BatteryTimeline.MaxDevices);
+    }
+
+    private static void TestBatteryTrend()
+    {
+        Console.WriteLine("\n[30 天日趋势]");
+        var now = new DateTimeOffset(2028, 3, 1, 0, 12, 0, TimeSpan.FromHours(8));
+        var data = new TimelineData();
+        var mouse = new DeviceReading { Key = "ble:test", IsOnline = true };
+        void Record(DateTimeOffset at, int percent, bool? charging)
+        {
+            mouse.Percent = percent;
+            mouse.IsOnline = percent >= 0;
+            mouse.ChargeStateKnown = charging.HasValue;
+            mouse.IsCharging = charging == true;
+            BatteryTimeline.Record(data, [mouse], at);
+        }
+        Record(now.AddDays(-30), 98, false);
+        Record(now.AddDays(-29), 97, false);
+        Record(now.AddDays(-5), 70, null);
+        Record(now.AddDays(-5).AddMinutes(1), 68, null);
+        Record(now.AddMinutes(-13), 60, false);
+        Record(now.AddMinutes(-12), 58, false);
+        Record(now.AddMinutes(-11), 59, true);
+        Record(now.AddMinutes(-10), 62, true);
+        Record(now.AddMinutes(-9), 62, false);
+        Record(now.AddMinutes(-8), -1, null);
+        Record(now.AddMinutes(-7), 40, false);
+        Record(now, 38, false);
+        Record(now, 38, false);
+        var days = BatteryTrend.Window(data.Days[mouse.Key], now);
+        Check("30 个自然日包含今天和闰日，最早只保留 29 天前", days.Count == 30 && days[0].MinPercent == 97 &&
+            days[^2].Date == new DateOnly(2028, 2, 29) && data.Days[mouse.Key].Count == 4);
+        Check("长间断和无读数日期留空", days[1].MinPercent == -1 && days[^2].Drain == null);
+        Check("充电未知时保留观察到的降幅，充电次数和放电时长未知", days[^6] is { Drain: 2, ChargeStarts: null, DischargeTicks: 0 });
+        Check("跨午夜降幅计入后一天，充电和掉线不虚增耗电", days[^1] is { Drain: 4, MinPercent: 38, MaxPercent: 62, ChargeStarts: 1 });
+        var analysis = BatteryTimeline.Analyze(data.Samples[mouse.Key], mouse, now, data.Days[mouse.Key]);
+        Check("小时耗电跳过离线时的下降，单独统计回升", analysis.Hours[^1] is { Drain: 4, Gain: 4, LastReading.Percent: 38 });
+        Check("小时悬停含充放电状态与观察降幅", BatteryHistoryChart.Describe(analysis.Hours[^1]).Contains("放电中") &&
+            BatteryHistoryChart.Describe(analysis.Hours[^1]).Contains("本小时耗电 4%"));
+        Check("空白小时不编造读数", BatteryHistoryChart.Describe(analysis.Hours[0]).Contains("暂无记录"));
+        Check("日详情显示放电时长及最近充电", BatteryHistoryChart.Describe(days[^1]).Contains("放电 8 分钟") &&
+            BatteryHistoryChart.Describe(days[^1]).Contains("充电时长 2 分钟"));
+        var later = BatteryTimeline.Analyze(data.Samples[mouse.Key], mouse, now.AddHours(2));
+        Check("沿用柱只标示原读数和原采样时间", later.Hours[^1] is { HasReading: false, Drain: null, Gain: null } &&
+            BatteryHistoryChart.Describe(later.Hours[^1]).Contains("沿用 38%") && later.Hours[^1].LastReading?.At == now);
+        var cycle = BatteryTrend.Aggregate([new(now.AddMinutes(-20), 20, false), new(now.AddMinutes(-16), 21, true),
+            new(now.AddMinutes(-10), 28, true), new(now.AddMinutes(-5), 33, false), new(now, 32, false),
+            new(now.AddDays(1), 28, false), new(now.AddDays(1).AddMinutes(10), 27, false)]);
+        var charge = BatteryTrend.LatestCharge(cycle);
+        Check("跨午夜充电只计一次，累计充电后实际放电时长", cycle.Sum(d => d.ChargeStarts) == 1 &&
+            charge is { SawStart: true, SawEnd: true, StartPercent: 21, LastPercent: 33 } &&
+            charge.Last - charge.Start == TimeSpan.FromMinutes(11) && charge.UsageTicks == TimeSpan.FromMinutes(15).Ticks);
+        var partial = BatteryTrend.Aggregate([new(now.AddMinutes(-30), 12, true), new(now.AddMinutes(-29), -1, null),
+            new(now.AddMinutes(-3), 32, true), new(now, 35, false)]);
+        Check("掉线前后的两次充电观察不拼接", BatteryTrend.LatestCharge(partial) is { SawStart: false, SawEnd: true, StartPercent: 32 });
+        var fast = Enumerable.Range(0, 13).Select(i => new BatterySample(now.AddHours(-1).AddMinutes(i * 5), 50 - i, false)).ToList();
+        var baseline = Enumerable.Range(2, 3).Select(i => new BatteryDay(DateOnly.FromDateTime(now.AddDays(-i).Date), 50, 98)
+            { DischargeTicks = TimeSpan.FromHours(2).Ticks, DischargeDrop = i == 4 ? 48 : 4 }).ToList();
+        Check("历史至少三天且使用中位数比较偏快", BatteryTimeline.Analyze(fast, mouse, now, baseline) is
+            { FastDrain: true, RatePerHour: 12, UsualRate: 2 });
+        Check("样本不足或状态未知不判断耗电偏快", !BatteryTimeline.Analyze(fast, mouse, now, baseline[..2]).FastDrain &&
+            !BatteryTimeline.Analyze(fast.Select(s => s with { Charging = null }).ToList(), mouse, now, baseline).FastDrain);
+        var slow = fast.Select(s => s with { Percent = s.At == now ? 38 : 39 }).ToList();
+        Check("只掉一格时标注低置信度", BatteryTimeline.Analyze(slow, mouse, now, baseline) is { Confidence: "低", FastDrain: false });
+        CheckEq("短暂观察不推算典型续航", BatteryTrend.TypicalHours(days), null);
+        var discharge = BatteryTrend.Aggregate(Enumerable.Range(0, 7).Select(i =>
+            new BatterySample(now.AddHours(-2).AddMinutes(10 * i), 100 - i, false)));
+        Check("按持续放电时间和实际下降量折算典型续航", Math.Abs((BatteryTrend.TypicalHours(discharge) ?? 0) - 100.0 / 6) < 0.001);
+        BatteryTimeline.Record(data, [], now.AddDays(30));
+        CheckEq("整月未读到电量，清理过期日汇总", data.Days.Count, 0);
+    }
+
+    private static void TestTrayPromotion()
+    {
+        string path = @"Software\battery-tray\PromotionTests\" + Guid.NewGuid().ToString("N");
+        const string executable = @"C:\fixture\battery-tray.exe";
+        try
+        {
+            using (var root = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(path))
+            {
+                using var mine = root.CreateSubKey("mine");
+                mine.SetValue("ExecutablePath", executable.ToUpperInvariant());
+                using var other = root.CreateSubKey("other");
+                other.SetValue("ExecutablePath", @"C:\other\battery-tray.exe");
+                other.SetValue("IsPromoted", 0);
+            }
+            Check("安装后可匹配当前路径并显示图标", TrayVisibilityService.TryPromote(path, executable));
+            using var target = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(path + @"\mine");
+            using var otherTarget = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(path + @"\other");
+            CheckEq("当前应用设置为显示", target?.GetValue("IsPromoted"), 1);
+            CheckEq("其它路径的应用保持原状", otherTarget?.GetValue("IsPromoted"), 0);
+        }
+        finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(path, false); }
+    }
+
+    private static void TestDevelopmentMode()
+    {
+        Console.WriteLine("\n[本地开发隔离与退出信号]");
+        string? previousMode = Environment.GetEnvironmentVariable("BATTERY_TRAY_DEVELOPMENT");
+        string? previousDirectory = Environment.GetEnvironmentVariable("BATTERY_TRAY_DATA_DIRECTORY");
+        string testDirectory = Path.Combine(Path.GetTempPath(), "battery-tray-dev-" + Guid.NewGuid().ToString("N"));
+        string? previousAutostart = AutoStartService.RegisteredCommand;
+        try
+        {
+            Environment.SetEnvironmentVariable("BATTERY_TRAY_DEVELOPMENT", "1");
+            Environment.SetEnvironmentVariable("BATTERY_TRAY_DATA_DIRECTORY", testDirectory);
+            Check("开发标志生效", AppIdentity.IsDevelopment);
+            CheckEq("开发配置目录独立", AppIdentity.DataDirectory, testDirectory);
+            CheckEq("开发设置存入独立目录", BatterySettings.ConfigPath, Path.Combine(testDirectory, "settings.json"));
+            Check("开发版不启用开机启动", !AutoStartService.Enable() && !AutoStartService.IsEnabled());
+            Check("开发版不关闭安装版自启", !AutoStartService.Disable());
+            Check("开发版跳过安装器选择", AutoStartService.ConsumeInstallerChoice() == null);
+            Check("开发版启动不登记构建路径", !AutoStartService.ResolveInitialState(true, true));
+            CheckEq("安装版自启命令保留", AutoStartService.RegisteredCommand, previousAutostart);
+            CheckEq("开发退出信号独立", ApplicationLifetime.ExitEventName, @"Local\battery-tray.dev.exit");
+            Environment.SetEnvironmentVariable("BATTERY_TRAY_DATA_DIRECTORY", "relative-data");
+            Check("相对目录使用开发默认位置", AppIdentity.DataDirectory.EndsWith("battery-tray-dev", StringComparison.Ordinal));
+            Environment.SetEnvironmentVariable("BATTERY_TRAY_DEVELOPMENT", null);
+            CheckEq("安装版忽略开发目录", AppIdentity.DataDirectory, Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "battery-tray"));
+            CheckEq("安装版退出信号独立", ApplicationLifetime.ExitEventName, @"Local\battery-tray.exit");
+            string eventName = @"Local\battery-tray-test-exit-" + Guid.NewGuid().ToString("N");
+            Check("缺少退出实例时返回未运行", !ApplicationLifetime.TryRequestExit(eventName));
+            using var signal = new EventWaitHandle(false, EventResetMode.ManualReset, eventName);
+            Check("退出请求送达实例", ApplicationLifetime.TryRequestExit(eventName) && signal.WaitOne(0));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("BATTERY_TRAY_DEVELOPMENT", previousMode);
+            Environment.SetEnvironmentVariable("BATTERY_TRAY_DATA_DIRECTORY", previousDirectory);
+        }
+    }
+
+    private static void TestCapsulePlacement()
+    {
+        Console.WriteLine("\n[任务栏胶囊定位]");
+        var wholeScreen = new UnmanagedMethods.RECT { Left = 0, Top = 0, Right = 1920, Bottom = 1080 };
+        Check("全屏客户区隐藏任务栏胶囊", TaskbarInterop.CoversMonitor(wholeScreen, wholeScreen));
+        var workspace = new UnmanagedMethods.RECT { Right = 1920, Bottom = 1032 };
+        Check("最大化到工作区保留胶囊", !TaskbarInterop.CoversMonitor(wholeScreen, workspace));
+        var rounded = new UnmanagedMethods.RECT { Top = 1, Right = 1919, Bottom = 1079 };
+        Check("全屏允许物理像素取整误差", TaskbarInterop.CoversMonitor(wholeScreen, rounded));
+        var partial = new UnmanagedMethods.RECT { Left = 100, Top = 100, Right = 1820, Bottom = 980 };
+        Check("非全屏窗口不隐藏任务栏胶囊", !TaskbarInterop.CoversMonitor(wholeScreen, partial));
+        Check("任务栏溢出面板不误判为全屏窗口", TaskbarInterop.IsTaskbarSurfaceClass(UnmanagedMethods.OverflowPanelClassName));
+        Check("普通前台应用不按任务栏窗口忽略", !TaskbarInterop.IsTaskbarSurfaceClass("ApplicationWindow"));
+        var bar = new UnmanagedMethods.RECT { Left = 0, Top = 1032, Right = 1920, Bottom = 1080 };
+        CheckEq("任务栏内垂直居中", TaskbarInterop.Place(bar, 400, 36, 0).y, 1038);
+        Check("非法位置值使用默认位置", TaskbarInterop.Place(bar, 400, 36, double.NaN).x > 0);
+        var leftMonitor = new UnmanagedMethods.RECT { Left = -1920, Top = 0, Right = 0, Bottom = 1080 };
+        Check("副屏全屏不影响主屏胶囊", !TaskbarInterop.CoversMonitor(wholeScreen, leftMonitor) &&
+            TaskbarInterop.CoversMonitor(leftMonitor, leftMonitor));
+        var leftBar = new UnmanagedMethods.RECT { Left = -1920, Top = 1032, Right = 0, Bottom = 1080 };
+        var left = TaskbarInterop.Place(leftBar, 400, 36, 0.5);
+        Check("负坐标任务栏内定位", left.x >= -1920 && left.x + 400 <= 0);
+        var topBar = new UnmanagedMethods.RECT { Left = 0, Top = 0, Right = 1920, Bottom = 48 };
+        CheckEq("顶部任务栏内垂直居中", TaskbarInterop.Place(topBar, 400, 36, 0).y, 6);
+        var verticalBar = new UnmanagedMethods.RECT { Left = 0, Top = 0, Right = 48, Bottom = 1080 };
+        CheckEq("垂直任务栏内部水平居中", TaskbarInterop.Place(verticalBar, 36, 200, 0.5).x, 6);
+        CheckEq("垂直任务栏内部上端留白", TaskbarInterop.Place(verticalBar, 36, 200, 0).y, 8);
+        var settings = System.Text.Json.JsonSerializer.Deserialize<BatterySettings>("{\"taskbar_capsules\":false,\"capsule_position_mode\":\"above\",\"capsule_position\":0.25}");
+        Check("胶囊设置可恢复", settings is { TaskbarCapsules: false, CapsulePosition: 0.25 });
+        CheckEq("新配置默认贴近托盘左侧", new BatterySettings().CapsulePosition, 1.0);
+        var insetBar = new UnmanagedMethods.RECT { Left = 100, Top = 1032, Right = 1820, Bottom = 1080 };
+        foreach (double position in new[] { 0, 0.5, 1 })
+        {
+            var placed = TaskbarInterop.Place(insetBar, 400, 36, position);
+            Check("胶囊四边在任务栏内部 " + position, placed.x >= insetBar.Left && placed.x + 400 <= insetBar.Right &&
+                placed.y >= insetBar.Top && placed.y + 36 <= insetBar.Bottom);
+        }
+        foreach (int count in new[] { 2, 3, 12 })
+        {
+            double origin = count * TaskbarCapsule.CapsulePitch - TaskbarCapsule.CalculateStackWidth(count);
+            CheckEq($"{count} 台设备最右侧无需平移", TaskbarCapsule.FoldedOffset(count - 1, origin), 0.0);
+            CheckEq($"{count} 台设备靠左受限时首张保持原位", TaskbarCapsule.FoldedOffset(0, 0), 0.0);
+            Check($"{count} 台设备从横向堆叠原位展开", Enumerable.Range(0, count).All(i =>
+                3 + TaskbarCapsule.CapsulePitch * i + TaskbarCapsule.FoldedOffset(i, origin) ==
+                origin + TaskbarCapsule.CalculateStackCapsuleX(i)));
+        }
+        CheckEq("三设备堆叠横向错位宽度", TaskbarCapsule.CalculateStackWidth(3), 118.0);
+        CheckEq("低电量卡片位于堆叠左侧", TaskbarCapsule.CalculateStackCapsuleX(0), 3.0);
+        CheckEq("后层设备从统一堆叠间距展开", TaskbarCapsule.CalculateStackCapsuleX(2), 27.0);
+        CheckEq("胶囊为完整电量数字增加内宽", TaskbarCapsule.CapsulePitch - TaskbarCapsule.CapsuleWidth, 6.0);
+        var capsuleBounds = new System.Windows.Rect(0, 0, 240, 36);
+        Check("展开后外侧点击触发收起", TaskbarCapsule.ShouldCollapseForOutsideClick(
+            capsuleBounds, new System.Windows.Point(241, 18), insideCard: false));
+        Check("展开后胶囊内点击保持展开", !TaskbarCapsule.ShouldCollapseForOutsideClick(
+            capsuleBounds, new System.Windows.Point(120, 18), insideCard: false));
+        Check("切换详情卡片趋势时保持展开", !TaskbarCapsule.ShouldCollapseForOutsideClick(
+            capsuleBounds, new System.Windows.Point(120, -180), insideCard: true));
+        var tray = new UnmanagedMethods.RECT { Left = 1571, Top = 1032, Right = 1920, Bottom = 1080 };
+        var safeArea = TaskbarInterop.ExcludeNotificationArea(bar, new[] { tray }, 8);
+        CheckEq("预留右侧通知区域与间隔", safeArea.Right, 1563);
+        var currentCapsule = new UnmanagedMethods.RECT { Left = 1400, Top = 1038, Right = 1510, Bottom = 1074 };
+        Check("托盘子控件短暂不可见时保留安全位置", TaskbarInterop.CanKeepCurrentCapsulePosition(true,
+            currentCapsule, bar, default));
+        Check("可见通知区域覆盖胶囊时不保留位置", !TaskbarInterop.CanKeepCurrentCapsulePosition(true,
+            currentCapsule, bar, new UnmanagedMethods.RECT { Left = 1450, Top = 1032, Right = 1920, Bottom = 1080 }));
+        Check("当前胶囊隐藏时不重用旧位置", !TaskbarInterop.CanKeepCurrentCapsulePosition(false,
+            currentCapsule, bar, default));
+        var docked = TaskbarInterop.Place(safeArea, 150, 36, 1);
+        CheckEq("只保留 8 像素通知区间隔", tray.Left - docked.x - 150, 8);
+        foreach (double anchor in new[] { 0.5, 1 })
+        {
+            var foldedPosition = TaskbarInterop.Place(safeArea, 150, 36, anchor);
+            var expandedPosition = TaskbarInterop.Place(safeArea, 500, 36, anchor);
+            CheckEq("展开向左延伸且右边缘固定 " + anchor, foldedPosition.x + 150, expandedPosition.x + 500);
+        }
+        foreach (double position in new[] { -1, 0, 0.95, 1, 2 })
+        {
+            var placed = TaskbarInterop.Place(safeArea, 400, 36, position);
+            var capsule = new UnmanagedMethods.RECT { Left = placed.x, Top = placed.y, Right = placed.x + 400, Bottom = placed.y + 36 };
+            Check("拖动与默认位置不覆盖托盘 " + position, !TaskbarInterop.Intersects(capsule, tray) && capsule.Right <= safeArea.Right);
+        }
+        var enlargedTray = tray;
+        enlargedTray.Left = 1350;
+        CheckEq("通知图标增加时让出更多空间", TaskbarInterop.ExcludeNotificationArea(bar, new[] { enlargedTray }, 8).Right, 1342);
+        var trayOnLeftMonitor = new UnmanagedMethods.RECT { Left = -349, Top = 1032, Right = 0, Bottom = 1080 };
+        CheckEq("负坐标屏幕避开托盘", TaskbarInterop.ExcludeNotificationArea(leftBar, new[] { trayOnLeftMonitor }, 8).Right, -357);
+        var leftTray = new UnmanagedMethods.RECT { Left = 0, Top = 1032, Right = 250, Bottom = 1080 };
+        CheckEq("左侧通知区域也可避让", TaskbarInterop.ExcludeNotificationArea(bar, new[] { leftTray }, 8).Left, 258);
+        var floatingOverflow = new UnmanagedMethods.RECT { Left = 1500, Top = 700, Right = 1920, Bottom = 1000 };
+        CheckEq("托盘展开面板不误判为栏内占用", TaskbarInterop.ExcludeNotificationArea(bar, new[] { floatingOverflow }, 8).Right, 1920);
+        var verticalTray = new UnmanagedMethods.RECT { Left = 0, Top = 900, Right = 48, Bottom = 1080 };
+        CheckEq("垂直任务栏避让底部通知区", TaskbarInterop.ExcludeNotificationArea(verticalBar, new[] { verticalTray }, 8).Bottom, 892);
+        var clock = new UnmanagedMethods.RECT { Left = 1840, Top = 1032, Right = 1910, Bottom = 1080 };
+        CheckEq("合并托盘时钟区域", TaskbarInterop.ExcludeNotificationArea(bar, new[] { tray, clock }, 8).Right, 1563);
+        string configDir = Path.Combine(Path.GetTempPath(), "battery-tray-capsule-settings-" + Guid.NewGuid().ToString("N"));
+        string configPath = Path.Combine(configDir, "settings.json");
+        Directory.CreateDirectory(configDir);
+        try
+        {
+            File.WriteAllText(configPath, "{\"capsule_placement_version\":7,\"capsule_position_mode\":\"above\",\"capsule_position\":0.31,\"autostart\":true,\"interval\":45,\"taskbar_capsules\":false,\"enabled_sources\":[\"atk\"]}");
+            string original = File.ReadAllText(configPath);
+            var preview = BatterySettings.Load(configPath, persistMigration: false);
+            Check("布局自检读取旧模式但不落盘", preview.CapsulePosition == 0.31 && File.ReadAllText(configPath) == original);
+            var migrated = BatterySettings.Load(configPath);
+            string migratedJson = File.ReadAllText(configPath);
+            Check("旧版上方模式已清理", !migratedJson.Contains("capsule_position_mode"));
+            Check("迁移保留任意版本、位置和其它设置", migrated is
+                {
+                    CapsulePlacementVersion: 7,
+                    CapsulePosition: 0.31,
+                    Autostart: true,
+                    Interval: 45,
+                    TaskbarCapsules: false
+                } && !migratedJson.Contains("enabled_sources"));
+            var saved = System.Text.Json.JsonSerializer.Deserialize<BatterySettings>(migratedJson);
+            Check("迁移结果落盘", saved is { CapsulePlacementVersion: 7, CapsulePosition: 0.31 });
+            Check("重复加载保持迁移结果", BatterySettings.Load(configPath) is
+                { CapsulePlacementVersion: 7, CapsulePosition: 0.31 });
+            File.WriteAllText(configPath, "{\"capsule_placement_version\":99,\"capsule_position_mode\":\"above\",\"capsule_position\":0.95,\"interval\":60}");
+            var future = BatterySettings.Load(configPath);
+            Check("任意版本旧模式清理且保留显式位置", future is
+                { CapsulePlacementVersion: 99, CapsulePosition: 0.95, Interval: 60 } &&
+                !File.ReadAllText(configPath).Contains("capsule_position_mode"));
+            File.WriteAllText(configPath, "{\"capsule_position_mode\":\"above\",\"capsule_position\":2,\"capsule_placement_version\":1}");
+            Check("异常位置恢复为默认且清理模式", BatterySettings.Load(configPath) is
+                { CapsulePosition: 1, CapsulePlacementVersion: 2 } &&
+                !File.ReadAllText(configPath).Contains("capsule_position_mode"));
+            File.WriteAllText(configPath, "{\"capsule_position_mode\":\"inside\",\"capsule_position\":0.95,\"capsule_placement_version\":1}");
+            Check("旧默认位置改为贴近托盘左侧并清理模式", BatterySettings.Load(configPath) is
+                { CapsulePosition: 1, CapsulePlacementVersion: 2 } &&
+                !File.ReadAllText(configPath).Contains("capsule_position_mode"));
+            File.WriteAllText(configPath, "{\"capsule_position\":0.95,\"capsule_placement_version\":2,\"interval\":60}");
+            Check("新版本显式位置不被误迁移", BatterySettings.Load(configPath) is
+                { CapsulePosition: 0.95, CapsulePlacementVersion: 2, Interval: 60 });
+            File.WriteAllText(configPath, "{\"acrylic_enabled\":false,\"interval\":60}");
+            var solid = BatterySettings.Load(configPath);
+            Check("旧版关闭毛玻璃保留纯色及其他偏好", solid.Material == WindowMaterial.Solid && solid.Interval == 60);
+            File.WriteAllText(configPath, "{\"acrylic_enabled\":true}");
+            CheckEq("旧版启用毛玻璃保留亚克力", BatterySettings.Load(configPath).Material, WindowMaterial.Acrylic);
+            solid.Material = WindowMaterial.Mica;
+            solid.Save(configPath);
+            Check("重启恢复 Mica 且不再写旧开关", BatterySettings.Load(configPath).Material == WindowMaterial.Mica &&
+                !File.ReadAllText(configPath).Contains("acrylic_enabled"));
+        }
+        finally
+        {
+            File.Delete(configPath);
+            Directory.Delete(configDir);
+        }
+        var devices = new List<DeviceReading>
+        {
+            new() { Name = "offline", Percent = -1 },
+            new() { Name = "high", Percent = 90, IsOnline = true },
+            new() { Name = "lowest", Percent = 10, IsOnline = true },
+            new() { Name = "empty", Percent = 0, IsOnline = true }
+        };
+        var ordered = TaskbarCapsule.OrderByPriority(devices);
+        CheckEq("0% 设备在最上层", ordered[0].Name, "empty");
+        CheckEq("按电量递增排列", ordered[1].Name, "lowest");
+        CheckEq("离线设备最后显示", ordered[^1].Name, "offline");
+    }
 
     /// <summary>
     /// 「这次读取到底有没有读到东西」的判定自检。
@@ -639,6 +1265,102 @@ public static class ProtocolTests
             Protocols.ShouldNotify(5, false, 10, -1));
     }
 
+    private static void TestNotificationPolicy()
+    {
+        Console.WriteLine("\n[提醒策略]");
+        Check("静默时段跨午夜生效", NotificationPolicy.IsQuietTime(
+            new TimeSpan(23, 30, 0), 22 * 60, 8 * 60));
+        Check("静默时段结束后恢复", !NotificationPolicy.IsQuietTime(
+            new TimeSpan(8, 0, 0), 22 * 60, 8 * 60));
+        Check("静默起止相同表示不启用", !NotificationPolicy.IsQuietTime(
+            new TimeSpan(12, 0, 0), 60, 60));
+
+        var settings = new BatterySettings
+        {
+            LowThreshold = 20,
+            CriticalThreshold = 10,
+            NotifyCooldownMinutes = 30,
+            NotifyChargeComplete = true,
+        };
+        var tracked = new Dictionary<string, NotificationPolicy.TrackedAlert>();
+        var now = new DateTime(2026, 12, 16, 12, 0, 0);
+        var low = new DeviceReading { Kind = DeviceKind.Mouse, Name = "PRO X Wireless", Key = "logitech:mouse", Percent = 15, IsOnline = true };
+        var first = NotificationPolicy.Evaluate(low, settings, tracked, now);
+        CheckEq("低电量触发提醒", first.Kind, BatteryAlertKind.Low);
+        Check("低电量提醒含设备类别、读数和型号", first.Title == "鼠标电量偏低 · 15%" &&
+            first.Message == "PRO X Wireless · 建议及时充电");
+        var estimated = new DeviceReading
+        {
+            Kind = DeviceKind.Headset, Name = "V9 PRO", Key = "headset", IsOnline = true,
+            Percent = 8, IsEstimated = true, Analysis = new BatteryAnalysis { RemainingHours = 0.5 }
+        };
+        var critical = NotificationPolicy.Evaluate(estimated, settings, tracked, now);
+        Check("严重提醒标明估算电量及续航", critical.Title == "耳机电量告急 · 约 8%" &&
+            critical.Message == "V9 PRO · 续航约 30 分钟，请尽快充电");
+        estimated.Name = new string('A', 46) + "🎧 Wireless";
+        estimated.Percent = 0;
+        var empty = NotificationPolicy.Evaluate(estimated, settings, tracked, now);
+        Check("长设备名截断时保留完整字符与充电建议，零电量不显示续航", empty.Message == new string('A', 46) + "… · 请尽快充电");
+        tracked[low.Key] = new(low.Percent, now, false);
+
+        var blocked = NotificationPolicy.Evaluate(low, settings, tracked, now.AddMinutes(10));
+        CheckEq("同电量不重复提醒", blocked.Kind, BatteryAlertKind.None);
+        var lower = new DeviceReading { Name = "mouse", Key = "logitech:mouse", Percent = 12, IsOnline = true };
+        CheckEq("冷却时间内电量下降也暂缓", NotificationPolicy.Evaluate(
+            lower, settings, tracked, now.AddMinutes(10)).Kind, BatteryAlertKind.None);
+        CheckEq("冷却结束后电量下降重新提醒", NotificationPolicy.Evaluate(
+            lower, settings, tracked, now.AddMinutes(31)).Kind, BatteryAlertKind.Low);
+        Check("静默与全屏延后不改写去重状态", NotificationPolicy.Evaluate(
+            lower, settings, tracked, now.AddMinutes(31)).Kind == BatteryAlertKind.Low);
+
+        var chargingFull = new DeviceReading
+        {
+            Name = "mouse", Key = "logitech:mouse", Percent = 100, IsOnline = true, IsCharging = true,
+        };
+        var seen = NotificationPolicy.Evaluate(chargingFull, settings, tracked, now.AddHours(1));
+        Check("记录充满前的充电状态", seen.Kind == BatteryAlertKind.None && seen.SawChargingFull);
+        tracked[chargingFull.Key] = new(chargingFull.Percent, seen.ChargingFullSince, true);
+        var full = new DeviceReading
+        {
+            Name = "mouse", Key = "logitech:mouse", Percent = 100, IsOnline = true, IsCharging = false,
+        };
+        CheckEq("充满后拔电提醒", NotificationPolicy.Evaluate(
+            full, settings, tracked, now.AddHours(1).AddMinutes(1)).Kind,
+            BatteryAlertKind.ChargeComplete);
+        CheckEq("严重阈值提醒", NotificationPolicy.Evaluate(
+            new DeviceReading { Name = "mouse", Key = "logitech:mouse", Percent = 5, IsOnline = true },
+            settings, new(), now).Kind, BatteryAlertKind.Critical);
+
+        var pinnedDevices = new List<DeviceReading>
+        {
+            new() { Name = "high", Key = "a", Percent = 90, IsOnline = true },
+            new() { Name = "low", Key = "b", Percent = 10, IsOnline = true },
+        };
+        CheckEq("固定设备排在最低电量前", TaskbarCapsule.OrderByPriority(pinnedDevices, new[] { "a" })[0].Key, "a");
+        CheckEq("未固定时仍按电量排序", TaskbarCapsule.OrderByPriority(pinnedDevices)[0].Key, "b");
+
+        var normalized = System.Text.Json.JsonSerializer.Deserialize<BatterySettings>(
+            "{\"notify_cooldown_minutes\":-5,\"tray_display_mode\":\"invalid\",\"pinned_device_keys\":[\"a\",\"a\",\"\"]}");
+        Check("异常提醒与显示设置会恢复默认", normalized != null && normalized.NormalizeNotificationSettings() &&
+            normalized.NotifyCooldownMinutes == 30 && normalized.TrayDisplayMode == "lowest" &&
+            normalized.PinnedDeviceKeys.SequenceEqual(new[] { "a" }));
+    }
+
+    private static void TestTimeInput()
+    {
+        Console.WriteLine("\n[时间输入]");
+        Check("HH:mm 正常解析", TimeInput.TryParse("22:30", out int minutes) && minutes == 22 * 60 + 30);
+        Check("允许一位小时", TimeInput.TryParse("8:05", out minutes) && minutes == 8 * 60 + 5);
+        Check("全角冒号可解析", TimeInput.TryParse("08：00", out minutes) && minutes == 8 * 60);
+        Check("前后空白可忽略", TimeInput.TryParse("  09:15 ", out minutes) && minutes == 9 * 60 + 15);
+        Check("小时越界拒绝", !TimeInput.TryParse("24:00", out _));
+        Check("分钟越界拒绝", !TimeInput.TryParse("08:60", out _));
+        Check("缺分钟拒绝", !TimeInput.TryParse("08", out _));
+        Check("非法字符拒绝", !TimeInput.TryParse("ab:cd", out _));
+        Check("空输入拒绝", !TimeInput.TryParse("", out _));
+        CheckEq("格式化补零", TimeInput.Format(8 * 60), "08:00");
+    }
+
     // ───────────── 休眠前电量记忆 ─────────────
 
     /// <summary>
@@ -676,6 +1398,8 @@ public static class ProtocolTests
         CheckEq("唯一候选可回退（键从设备名退化成 unknown）",
                 offline[0].LastKnownPercent, 77);
         CheckEq("回填时不动当前读数", offline[0].Percent, -1);
+        CheckEq("休眠时显示唯一匹配的罗技型号", offline[0].Name, online[0].Name);
+        CheckEq("休眠与唤醒沿用同一个设备标识", offline[0].Key, online[0].Key);
         Check("HasLastKnown 成立", offline[0].HasLastKnown);
         CheckEq("小字文案",
                 BatteryHistory.Describe(offline[0].LastKnownPercent,
@@ -695,6 +1419,7 @@ public static class ProtocolTests
         };
         BatteryHistory.ApplyTo(map2, amb, now);
         CheckEq("多候选不张冠李戴", amb[0].LastKnownPercent, -1);
+        CheckEq("多个罗技型号时保留通用名称", amb[0].Name, "罗技设备");
         Check("多候选时 HasLastKnown 为假", !amb[0].HasLastKnown);
 
         // ── 3. 精确命中优先于回退 ──
@@ -757,6 +1482,21 @@ public static class ProtocolTests
                 BatteryHistory.FormatAge(now.AddMinutes(5), now), "刚刚");
         CheckEq("无时间戳时只显示电量",
                 BatteryHistory.Describe(42, null, now), "上次 42%");
+
+        var typedHistory = new Dictionary<string, BatteryHistory.Entry>();
+        var keyboard = LogitechProvider.ParseReaderOutput("Mystery: 67% · 放电中 · [type=0]", []);
+        BatteryHistory.ApplyTo(typedHistory, keyboard, now);
+        typedHistory = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, BatteryHistory.Entry>>(
+            System.Text.Json.JsonSerializer.Serialize(typedHistory))!;
+        var sleepingKeyboard = new List<DeviceReading> { DeviceReading.Offline("罗技设备", DeviceKind.Other, "HID++") };
+        sleepingKeyboard[0].Key = "logitech:unknown";
+        BatteryHistory.ApplyTo(typedHistory, sleepingKeyboard, now.AddMinutes(1));
+        Check("休眠和重启保留上报的类型", sleepingKeyboard[0] is { Name: "Mystery", Kind: DeviceKind.Keyboard, Percent: -1, LastKnownPercent: 67 });
+        var samePercent = new List<DeviceReading> { new() { Key = keyboard[0].Key, Kind = DeviceKind.Mouse, IsOnline = true, Percent = 67 } };
+        Check("电量未变时也保存类型更新", BatteryHistory.ApplyTo(typedHistory, samePercent, now.AddMinutes(2)) &&
+            typedHistory[keyboard[0].Key].Kind == DeviceKind.Mouse);
+        var legacy = System.Text.Json.JsonSerializer.Deserialize<BatteryHistory.Entry>("{\"percent\":50,\"at\":\"2026-01-10T12:00:00\"}");
+        Check("旧历史兼容可选类型字段", legacy is { Percent: 50, Kind: null });
     }
 
     // ───────────── 检查更新 ─────────────
@@ -766,6 +1506,26 @@ public static class ProtocolTests
     ///
     /// 只选择当前应用的安装包，并验证版本比较、HTML 解析与 HTTP 查询流程。
     /// </summary>
+    private static void TestInstallerStartupChoice()
+    {
+        string path = @"Software\battery-tray\Tests\" + Guid.NewGuid().ToString("N");
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(path);
+            Check("未安装选择时保持原有设置", AutoStartService.ConsumeInstallerChoice(path) == null);
+            key.SetValue("PendingAutostart", "1");
+            Check("安装器勾选自启可读取", AutoStartService.ConsumeInstallerChoice(path) == true);
+            Check("安装器选择只应用一次", AutoStartService.ConsumeInstallerChoice(path) == null);
+            key.SetValue("PendingAutostart", "0");
+            Check("安装器取消自启可读取", AutoStartService.ConsumeInstallerChoice(path) == false);
+            key.SetValue("PendingAutostart", "");
+            Check("未勾选复选框可读取", AutoStartService.ConsumeInstallerChoice(path) == false);
+            key.SetValue("PendingAutostart", "invalid");
+            Check("异常安装器值保持原有设置", AutoStartService.ConsumeInstallerChoice(path) == null);
+        }
+        finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKey(path, false); }
+    }
+
     private static void TestUpdateChecker()
     {
         Console.WriteLine("\n[检查更新]");
@@ -797,13 +1557,23 @@ public static class ProtocolTests
             new[] { "battery-tray-preview-v9.9.9-setup.exe" }, AppIdentity.Name) == null);
         Check("空列表没有资产版本", UpdateChecker.ParseAssetVersion(null, AppIdentity.Name) == null);
         Check("空前缀没有资产版本", UpdateChecker.ParseAssetVersion(assets, null) == null);
+        CheckEq("识别 MSI 安装包", UpdateChecker.ParseAssetVersion(
+            new[] { "battery-tray-v1.8.1-setup.msi" }, AppIdentity.Name), "1.8.1");
+        Check("其它品牌 MSI 不参与更新", UpdateChecker.ParseAssetVersion(
+            new[] { "multi-tray-v9.9.9-setup.msi" }, AppIdentity.Name) == null);
+        Check("相近名称 MSI 不参与更新", UpdateChecker.ParseAssetVersion(
+            new[] { "battery-tray-preview-v9.9.9-setup.msi" }, AppIdentity.Name) == null);
+        Check("MSI 文件名必须完整匹配", UpdateChecker.ParseAssetVersion(
+            new[] { "battery-tray-v1.8.1-setup.msi.backup" }, AppIdentity.Name) == null);
 
         string html = "<li><span>battery-tray-v1.2.5-setup.exe</span></li>"
                     + "<li><span>multi-tray-v9.9.9-setup.exe</span></li>"
-                    + "<li><span>battery-tray-v1.2.5-setup.exe</span></li>";
+                    + "<li><span>battery-tray-v1.2.5-setup.exe</span></li>"
+                    + "<li><span>battery-tray-v1.8.1-setup.msi</span></li>";
         var names = UpdateChecker.ParseAssetNames(html);
-        CheckEq("资产名去重", names.Count, 2);
+        CheckEq("资产名去重", names.Count, 3);
         Check("抽到当前应用资产", names.Contains("battery-tray-v1.2.5-setup.exe"));
+        Check("抽到 MSI 资产", names.Contains("battery-tray-v1.8.1-setup.msi"));
         Check("无资产页面返回空列表", UpdateChecker.ParseAssetNames("<html></html>").Count == 0);
         Check("1.10.0 > 1.9.0", UpdateChecker.CompareVersions("1.10.0", "1.9.0") > 0);
         Check("2.0.0 > 1.99.99", UpdateChecker.CompareVersions("2.0.0", "1.99.99") > 0);

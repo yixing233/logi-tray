@@ -399,6 +399,69 @@ public static class Hid
         => CreateFile(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero,
                       OPEN_EXISTING, overlapped ? FILE_FLAG_OVERLAPPED : 0, IntPtr.Zero);
 
+    // A receiver can send acknowledgements and unrelated reports before the battery frame.
+    // Keep the input queue and all commands in a query on the same handle.
+    internal sealed class BatteryChannel : IDisposable
+    {
+        private readonly HidInterface _device;
+        private readonly FileStream _stream;
+
+        internal BatteryChannel(HidInterface device)
+        {
+            _device = device;
+            var handle = Open(device.Path, GENERIC_READ | GENERIC_WRITE, true);
+            if (handle.IsInvalid) throw new IOException("HID interface unavailable");
+            try { _stream = new FileStream(handle, FileAccess.ReadWrite, 1, isAsync: true); }
+            catch { handle.Dispose(); throw; }
+        }
+
+        public void Dispose() => _stream.Dispose();
+
+        internal bool Send(byte[] data, bool feature = false, bool control = false)
+        {
+            int length = feature ? _device.FeatureLength : _device.OutputLength;
+            if (length < data.Length) return false;
+            var buffer = new byte[length];
+            data.CopyTo(buffer, 0);
+            if (feature) return HidD_SetFeature(_stream.SafeFileHandle, buffer, length);
+            if (control) return HidD_SetOutputReport(_stream.SafeFileHandle, buffer, length);
+            using var timeout = new CancellationTokenSource(500);
+            try
+            {
+                _stream.WriteAsync(buffer, 0, length, timeout.Token).GetAwaiter().GetResult();
+                return true;
+            }
+            catch (OperationCanceledException) { return false; }
+            catch (IOException) { return false; }
+        }
+
+        internal byte[]? Feature(byte id)
+        {
+            var buffer = new byte[_device.FeatureLength];
+            buffer[0] = id;
+            return HidD_GetFeature(_stream.SafeFileHandle, buffer, buffer.Length) ? buffer : null;
+        }
+
+        internal byte[]? Receive(Func<byte[], bool> accept, int timeoutMs)
+        {
+            if (_device.InputLength == 0) return null;
+            using var timeout = new CancellationTokenSource(timeoutMs);
+            var buffer = new byte[_device.InputLength];
+            try
+            {
+                while (!timeout.IsCancellationRequested)
+                {
+                    int length = _stream.ReadAsync(buffer, 0, buffer.Length, timeout.Token).GetAwaiter().GetResult();
+                    if (length == 0) break;
+                    var frame = length == buffer.Length ? buffer : buffer[..length];
+                    if (accept(frame)) return frame;
+                }
+            }
+            catch (OperationCanceledException) { }
+            return null;
+        }
+    }
+
     /// <summary>读取特性报告。<paramref name="reportId"/> 会被写入缓冲区首字节。</summary>
     public static byte[]? GetFeature(string path, byte reportId, int length)
     {

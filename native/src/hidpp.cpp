@@ -575,6 +575,16 @@ public:
         return true;
     }
 
+    int DeviceType(int deviceIndex, double timeoutSec) {
+        const double deadline = NowSec() + timeoutSec;
+        const int index = CachedFeatureIndex(deviceIndex, kFeatureDeviceName, timeoutSec);
+        uint8_t data[16] = {0};
+        const double remaining = deadline - NowSec();
+        if (index == 0 || remaining <= 0 || !Call(deviceIndex, index, kFnDeviceType, nullptr, 0,
+                                                data, sizeof(data), remaining)) return -1;
+        return data[0];
+    }
+
     std::string DeviceName(int deviceIndex, double timeoutSec) {
         const int index = FeatureIndex(deviceIndex, kFeatureDeviceName,
                                        timeoutSec);
@@ -1032,6 +1042,10 @@ std::vector<Reading> ReadAll(double budgetSec, bool scanAllDevices) {
                     g_nameCache[nameKey] = r.name;
                 }
             }
+            // 可选类型查询沿用同一总预算，失败时仍保留已读到的电量和名称。
+            const double typeLeft = deadline - NowSec();
+            if (typeLeft > 0.02)
+                r.deviceType = rx.DeviceType(deviceIndex, std::min(typeLeft, 0.2));
             if (r.name.empty()) {
                 char buf[32];
                 std::snprintf(buf, sizeof(buf), u8"设备 #%d", deviceIndex);

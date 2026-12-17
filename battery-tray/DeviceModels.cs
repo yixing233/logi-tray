@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 using BatteryTray.Shared;
 
 namespace BatteryTray;
@@ -13,6 +14,8 @@ public enum DeviceKind
     Other,
 }
 
+internal enum OfflineReason { NoResponse, Retrying, Sleeping, Disconnected }
+
 /// <summary>一次电量读取的结果。</summary>
 public sealed class DeviceReading
 {
@@ -22,6 +25,9 @@ public sealed class DeviceReading
     /// <summary>电量百分比 0..100；-1 表示未读到。</summary>
     public int Percent { get; set; } = -1;
 
+    /// <summary>由电压曲线或档位换算，非设备直接上报的百分比。</summary>
+    public bool IsEstimated { get; set; }
+
     public DeviceKind Kind { get; set; } = DeviceKind.Other;
 
     /// <summary>是否正在充电。</summary>
@@ -30,10 +36,7 @@ public sealed class DeviceReading
     /// <summary>
     /// 充电状态是否**已知**。默认 true（读到了可信的状态位）。
     ///
-    /// 迈从耳机置为 false：它的状态字节（响应 [3]）尚未校准 ——
-    /// 放电时实测恒为 0x02，既不能断定表示充电，也不能断定表示放电。
-    /// 此时界面不应声称「正在充电」，也不应反过来声称「正常放电中」，
-    /// 而要如实说「充电状态未知」。
+    /// 设备只上报电量或返回未知状态值时置为 false。
     /// </summary>
     public bool ChargeStateKnown { get; set; } = true;
 
@@ -43,8 +46,24 @@ public sealed class DeviceReading
     /// <summary>状态文案，例如「放电中」「充电中」。</summary>
     public string StatusText { get; set; } = "";
 
-    /// <summary>是否休眠/离线（与 IsOnline 互为补充，供界面直接显示）。</summary>
-    public bool IsSleeping => !IsOnline;
+    internal OfflineReason Reason { get; set; }
+    public bool IsSleeping => !IsOnline && Reason == OfflineReason.Sleeping;
+    internal bool IsRetrying => !IsOnline && Reason == OfflineReason.Retrying;
+    internal int DisplayPercent => IsOnline ? Percent : IsRetrying ? LastKnownPercent : -1;
+    internal string StateLabel => IsOnline
+        ? BatteryStatusText.For(true, ChargeStateKnown, IsCharging, StatusText)
+        : Reason switch
+        {
+            OfflineReason.Retrying => "正在重试",
+            OfflineReason.Sleeping => BatteryStatusText.Sleeping,
+            OfflineReason.Disconnected => "已断开",
+            _ => "暂无响应"
+        };
+    internal string DisplayStatus => IsRetrying ? $"上次 {LastKnownPercent}% · {StateLabel}"
+        : DisplayPercent >= 0 ? $"{DisplayPercent}%" : StateLabel;
+    internal string SummaryLine => IsOnline
+        ? BatteryStatusText.DeviceLine(Name, Percent, true, ChargeStateKnown, IsCharging, StatusText)
+        : $"{Name}  {StateLabel}" + (HasLastKnown ? "  " + BatteryHistory.Describe(LastKnownPercent, LastKnownAt, DateTime.Now) : "");
 
     /// <summary>数据来源说明，例如「HID++」「迈从 55 65」「ATK 报告」。用于排查。</summary>
     public string Source { get; set; } = "";
@@ -54,13 +73,15 @@ public sealed class DeviceReading
 
     public DateTime UpdatedAt { get; set; } = DateTime.Now;
 
+    /// <summary>该设备的历史与放电分析。续航用于提醒文案，提醒触发条件只看当前读数。</summary>
+    public BatteryAnalysis Analysis { get; set; } = new();
+
     /// <summary>
     /// 休眠前最后一次读到的电量；-1 表示没有记忆。
     ///
     /// 由 <see cref="BatteryHistory.Apply"/> 在设备离线时回填。
     /// **刻意与 <see cref="Percent"/> 分开**：Percent 是当前读数，
-    /// 离线时必须保持 -1（界面显示「--%」）；这里是历史，
-    /// 只用来在卡片上补一行小字，绝不参与排序或低电量通知。
+    /// 离线时必须保持 -1。仅在短暂重试期间用 DisplayPercent 稳定显示与排序。
     /// </summary>
     public int LastKnownPercent { get; set; } = -1;
 
@@ -77,13 +98,12 @@ public sealed class DeviceReading
             Percent = -1,
             Kind = kind,
             IsOnline = false,
-            StatusText = "已休眠",
             Source = source,
         };
 }
 
 /// <summary>
-/// 多设备版设置。刻意**不含**续航预测相关字段 —— 本工具只做电量显示与低电量预警。
+/// 多设备版设置。历史与续航分析由 BatteryTimeline 按设备独立保存。
 /// </summary>
 public sealed class BatterySettings
 {
@@ -99,29 +119,58 @@ public sealed class BatterySettings
     [System.Text.Json.Serialization.JsonPropertyName("notify_enabled")]
     public bool NotifyEnabled { get; set; } = true;
 
+    [System.Text.Json.Serialization.JsonPropertyName("notify_cooldown_minutes")]
+    public int NotifyCooldownMinutes { get; set; } = 30;
+
+    [System.Text.Json.Serialization.JsonPropertyName("quiet_hours_enabled")]
+    public bool QuietHoursEnabled { get; set; }
+
+    [System.Text.Json.Serialization.JsonPropertyName("quiet_start_minutes")]
+    public int QuietStartMinutes { get; set; } = 22 * 60;
+
+    [System.Text.Json.Serialization.JsonPropertyName("quiet_end_minutes")]
+    public int QuietEndMinutes { get; set; } = 8 * 60;
+
+    [System.Text.Json.Serialization.JsonPropertyName("suppress_fullscreen_notifications")]
+    public bool SuppressFullscreenNotifications { get; set; } = true;
+
+    [System.Text.Json.Serialization.JsonPropertyName("notify_charge_complete")]
+    public bool NotifyChargeComplete { get; set; }
+
+    [System.Text.Json.Serialization.JsonPropertyName("tray_display_mode")]
+    public string TrayDisplayMode { get; set; } = "lowest";
+
+    [System.Text.Json.Serialization.JsonPropertyName("pinned_device_keys")]
+    public List<string> PinnedDeviceKeys { get; set; } = new();
+
     [System.Text.Json.Serialization.JsonPropertyName("autostart")]
     public bool Autostart { get; set; }
 
     [System.Text.Json.Serialization.JsonPropertyName("theme_mode")]
     public string ThemeMode { get; set; } = "system";
 
-    [System.Text.Json.Serialization.JsonPropertyName("acrylic_enabled")]
-    public bool AcrylicEnabled { get; set; } = true;
+    [JsonPropertyName("material")]
+    [JsonConverter(typeof(JsonStringEnumConverter<WindowMaterial>))]
+    public WindowMaterial Material { get; set; } = WindowMaterial.Acrylic;
 
-    /// <summary>
-    /// 关闭某个来源，便于排查（例如某型号协议不兼容时不必反复重试）。
-    /// </summary>
-    [System.Text.Json.Serialization.JsonPropertyName("enabled_sources")]
-    public List<string> EnabledSources { get; set; } = new() { "logitech", "mchose", "atk" };
+    [System.Text.Json.Serialization.JsonPropertyName("taskbar_capsules")]
+    public bool TaskbarCapsules { get; set; } = true;
+
+    [System.Text.Json.Serialization.JsonPropertyName("capsule_position")]
+    public double CapsulePosition { get; set; } = 1;
+
+    [System.Text.Json.Serialization.JsonPropertyName("capsule_placement_version")]
+    public int CapsulePlacementVersion { get; set; }
 
     public static string ConfigPath =>
         System.IO.Path.Combine(AppIdentity.DataDirectory, "settings.json");
 
-    public static BatterySettings Load()
+    public static BatterySettings Load() => Load(ConfigPath);
+
+    internal static BatterySettings Load(string path, bool persistMigration = true)
     {
         try
         {
-            string path = ConfigPath;
             if (System.IO.File.Exists(path))
             {
                 string json = System.IO.File.ReadAllText(path);
@@ -129,23 +178,97 @@ public sealed class BatterySettings
                     .Deserialize<BatterySettings>(json);
                 if (cfg != null)
                 {
-                    if (cfg.EnabledSources == null || cfg.EnabledSources.Count == 0)
+                    bool migrated = cfg.NormalizeCapsulePlacement();
+                    migrated |= cfg.NormalizeNotificationSettings();
+                    using var document = System.Text.Json.JsonDocument.Parse(json);
+                    var root = document.RootElement;
+                    migrated |= root.TryGetProperty("capsule_position_mode", out _);
+                    migrated |= root.TryGetProperty("enabled_sources", out _);
+                    if (!root.TryGetProperty("material", out _) && root.TryGetProperty("acrylic_enabled", out var legacy))
                     {
-                        cfg.EnabledSources = new List<string> { "logitech", "mchose", "atk" };
+                        cfg.Material = legacy.ValueKind == System.Text.Json.JsonValueKind.False
+                            ? WindowMaterial.Solid : WindowMaterial.Acrylic;
+                        migrated = true;
                     }
+                    if (migrated && persistMigration) cfg.Save(path);
                     return cfg;
                 }
             }
         }
         catch { }
-        return new BatterySettings();
+        var defaults = new BatterySettings();
+        defaults.NormalizeCapsulePlacement();
+        return defaults;
     }
 
-    public void Save()
+    internal bool NormalizeCapsulePlacement()
+    {
+        bool changed = false;
+        if (CapsulePlacementVersion < 2)
+        {
+            if (Math.Abs(CapsulePosition - 0.95) < 0.02) CapsulePosition = 1;
+            CapsulePlacementVersion = 2;
+            changed = true;
+        }
+        if (!double.IsFinite(CapsulePosition) || CapsulePosition < 0 || CapsulePosition > 1)
+        {
+            CapsulePosition = 1;
+            changed = true;
+        }
+        return changed;
+    }
+
+    internal bool NormalizeNotificationSettings()
+    {
+        bool changed = false;
+        if (NotifyCooldownMinutes is < 0 or > 720)
+        {
+            NotifyCooldownMinutes = 30;
+            changed = true;
+        }
+        if (QuietStartMinutes is < 0 or >= 24 * 60)
+        {
+            QuietStartMinutes = 22 * 60;
+            changed = true;
+        }
+        if (QuietEndMinutes is < 0 or >= 24 * 60)
+        {
+            QuietEndMinutes = 8 * 60;
+            changed = true;
+        }
+        if (TrayDisplayMode is not ("lowest" or "kind" or "alert"))
+        {
+            TrayDisplayMode = "lowest";
+            changed = true;
+        }
+        if (PinnedDeviceKeys == null)
+        {
+            PinnedDeviceKeys = new();
+            changed = true;
+        }
+        else
+        {
+            var clean = PinnedDeviceKeys
+                .Where(k => !string.IsNullOrWhiteSpace(k))
+                .Distinct(StringComparer.Ordinal)
+                .Take(16)
+                .ToList();
+            if (!clean.SequenceEqual(PinnedDeviceKeys, StringComparer.Ordinal))
+            {
+                PinnedDeviceKeys = clean;
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    public void Save() => Save(ConfigPath);
+
+    internal void Save(string path)
     {
         try
         {
-            string path = ConfigPath;
+            NormalizeCapsulePlacement();
             System.IO.Directory.CreateDirectory(
                 System.IO.Path.GetDirectoryName(path)!);
             var opt = new System.Text.Json.JsonSerializerOptions { WriteIndented = true };

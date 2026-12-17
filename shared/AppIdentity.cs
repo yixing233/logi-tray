@@ -17,10 +17,19 @@ public static class AppIdentity
     /// </summary>
     public const string MutexName = "multi_tray_SingleInstance";
 
+    public static bool IsDevelopment => Environment.GetEnvironmentVariable("BATTERY_TRAY_DEVELOPMENT") == "1";
+
     /// <summary>数据目录：%LOCALAPPDATA%\{Name}</summary>
-    public static string DataDirectory => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        Name);
+    public static string DataDirectory
+    {
+        get
+        {
+            if (IsDevelopment && Environment.GetEnvironmentVariable("BATTERY_TRAY_DATA_DIRECTORY") is string path &&
+                Path.IsPathFullyQualified(path)) return Path.GetFullPath(path);
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                IsDevelopment ? Name + "-dev" : Name);
+        }
+    }
 
     /// <summary>开机自启在 Run 项下的值名。</summary>
     public static string AutoStartValueName => Name;
@@ -31,8 +40,11 @@ public static class AppIdentity
     /// <summary>
     /// 只复制旧版的设置与电量记录；已有的新配置优先，原文件保留。
     /// </summary>
-    public static void MigrateLegacyData() => MigrateLegacyData(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+    public static void MigrateLegacyData()
+    {
+        if (IsDevelopment) return;
+        MigrateLegacyData(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+    }
 
     internal static void MigrateLegacyData(string localDataRoot)
     {

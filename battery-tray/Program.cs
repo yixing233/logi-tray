@@ -32,6 +32,8 @@ internal static class Program
             {
                 case "--test-protocols":
                     return ProtocolTests.Run();
+                case "--quit":
+                    return ApplicationLifetime.TryRequestExit() ? 0 : 3;
                 case "--list":
                     return ListDevices();
                 case "--diag-atk":
@@ -65,20 +67,38 @@ internal static class Program
         AppIdentity.MigrateLegacyData();
         bool configExisted = System.IO.File.Exists(BatterySettings.ConfigPath);
         var settings = BatterySettings.Load();
+        if (AutoStartService.ConsumeInstallerChoice() is bool selectedAutostart)
+        {
+            settings.Autostart = selectedAutostart;
+            AutoStartService.Apply(selectedAutostart);
+            settings.Save();
+            configExisted = true;
+        }
         AutoStartService.MigrateLegacyEntry(settings.Autostart, configExisted);
         settings.Autostart = AutoStartService.ResolveInitialState(settings.Autostart, configExisted);
         ThemeService.SetThemeMode(settings.ThemeMode);
-        ThemeService.SetAcrylicEnabled(settings.AcrylicEnabled);
+        ThemeService.SetMaterial(settings.Material);
 
         var context = new TrayContext(settings, app);
+        using var exitSignal = new EventWaitHandle(false, EventResetMode.ManualReset, ApplicationLifetime.ExitEventName);
+        var exitWait = ThreadPool.RegisterWaitForSingleObject(exitSignal, (_, _) =>
+        {
+            if (!app.Dispatcher.HasShutdownStarted) app.Dispatcher.BeginInvoke(context.ExitApp);
+        }, null, Timeout.Infinite, executeOnlyOnce: true);
 
         app.Startup += (_, _) =>
         {
             context.Start();
+            if (args.Contains("--after-install", StringComparer.Ordinal))
+                _ = TrayVisibilityService.PromoteAfterInstallAsync();
         };
 
-        app.Run();
-        context.Dispose();
+        try { app.Run(); }
+        finally
+        {
+            exitWait.Unregister(null);
+            context.Dispose();
+        }
         return 0;
     }
 
@@ -88,10 +108,10 @@ internal static class Program
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         var settings = BatterySettings.Load();
         ThemeService.SetThemeMode(settings.ThemeMode);
-        ThemeService.SetAcrylicEnabled(settings.AcrylicEnabled);
+        ThemeService.SetMaterial(settings.Material);
 
-        var readings = DeviceReader.ReadAll(settings);
-        var win = new DeviceCardWindow(readings, settings, () => { });
+        var readings = DeviceReader.ReadAll();
+        var win = new DeviceCardWindow(TaskbarCapsule.OrderByPriority(readings).FirstOrDefault(), () => { });
         win.Closed += (_, _) => app.Shutdown();
         app.Startup += (_, _) =>
         {
@@ -109,9 +129,9 @@ internal static class Program
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         var settings = BatterySettings.Load();
         ThemeService.SetThemeMode(settings.ThemeMode);
-        ThemeService.SetAcrylicEnabled(settings.AcrylicEnabled);
+        ThemeService.SetMaterial(settings.Material);
 
-        var win = new BatterySettingsWindow(settings);
+        var win = new BatterySettingsWindow(settings, DeviceReader.ReadAll());
         win.Closed += (_, _) => app.Shutdown();
         app.Startup += (_, _) => win.Show();
         app.Run();
@@ -132,6 +152,7 @@ internal static class Program
         Console.WriteLine("  battery-tray.exe --test-protocols  运行协议解析层自检（无需硬件）");
         Console.WriteLine("  battery-tray.exe --show-details    直接打开设备电量窗口");
         Console.WriteLine("  battery-tray.exe --show-settings   直接打开设置窗口");
+        Console.WriteLine("  battery-tray.exe --quit            正常退出当前实例并保存记录");
         Console.WriteLine("  battery-tray.exe --help         显示本帮助");
     }
 
@@ -139,8 +160,7 @@ internal static class Program
     private static int ListDevices()
     {
         AppIdentity.MigrateLegacyData();
-        var settings = BatterySettings.Load();
-        var readings = DeviceReader.ReadAll(settings);
+        var readings = DeviceReader.ReadAll();
 
         Console.WriteLine();
         Console.WriteLine("检测到的设备");
@@ -151,9 +171,10 @@ internal static class Program
             Console.WriteLine("未检测到任何受支持的设备。");
             Console.WriteLine();
             Console.WriteLine("支持范围:");
-            Console.WriteLine("  * 罗技（走 HID++ 2.0，需要接收器或蓝牙连接）");
-            Console.WriteLine("  * 迈从 MCHOSE（VID 291D:385D）");
-            Console.WriteLine("  * ATK / VXE / VGN（VID 373B / 3554）");
+            Console.WriteLine("  * 罗技 HID++ 键鼠和部分 G 系列耳机");
+            Console.WriteLine("  * 迈从 MCHOSE 耳机、鼠标和键盘");
+            Console.WriteLine("  * ATK / VXE / VGN 鼠标和键盘");
+            Console.WriteLine("  * 支持标准 GATT 电量服务的已配对蓝牙 LE 设备");
             return 2;
         }
 
@@ -161,9 +182,7 @@ internal static class Program
         {
             string pct = r.Percent >= 0 ? $"{r.Percent,3}%" : "  --";
             // 状态词与提示行共用同一个来源，避免控制台与托盘两种说法。
-            string state = r.IsOnline
-                ? BatteryStatusText.For(true, r.ChargeStateKnown, r.IsCharging, r.StatusText)
-                : "已休眠/离线";
+            string state = r.StateLabel;
             if (r.HasLastKnown)
             {
                 state += $"（上次 {r.LastKnownPercent}%，"
@@ -182,6 +201,7 @@ internal static class Program
             Console.WriteLine("均未读到电量。常见原因:");
             Console.WriteLine("  * 无线设备处于休眠，动一下设备或按键唤醒后重试");
             Console.WriteLine("  * 耳机/键盘未通过其无线接收器连接");
+            Console.WriteLine("  * 蓝牙设备已断开或未开放标准电量服务");
         }
         return readable > 0 ? 0 : 2;
     }
@@ -266,17 +286,25 @@ internal sealed class TrayContext : IDisposable
 {
     private readonly System.Windows.Forms.NotifyIcon _tray;
     private readonly DispatcherTimer _timer;
+    private readonly DeviceRefresh _refresh;
+    private bool _detailsPending;
+    private bool _openingSettings;
     private readonly BatterySettings _settings;
     private readonly Application _app;
+    private readonly DeviceEventMonitor _deviceEvents;
 
     private List<DeviceReading> _readings = new();
     private System.Drawing.Icon? _currentIcon;
     private bool _dark;
-    private DeviceCardWindow? _card;
+    private bool _exiting;
+    private bool _disposed;
+    private DeviceCardWindow? _deviceCard;
     private BatterySettingsWindow? _settingsWindow;
+    private TaskbarCapsule? _capsules;
 
     /// <summary>各设备上次已通知的电量，用于避免同一电量反复提醒。</summary>
-    private readonly Dictionary<string, int> _lastNotified = new();
+    private readonly Dictionary<string, NotificationPolicy.TrackedAlert> _lastNotified = new();
+    private readonly Dictionary<string, AlertDecision> _pendingAlerts = new();
 
     /// <summary>
     /// 托盘图标被按下那一刻的光标位置（物理像素），作为卡片锚点。
@@ -294,6 +322,7 @@ internal sealed class TrayContext : IDisposable
         _settings = settings;
         _app = app;
         _dark = ResolveDark();
+        _refresh = new DeviceRefresh(ApplyReadings);
 
         _tray = new System.Windows.Forms.NotifyIcon
         {
@@ -307,7 +336,9 @@ internal sealed class TrayContext : IDisposable
         {
             Interval = TimeSpan.FromSeconds(Math.Max(5, _settings.Interval)),
         };
-        _timer.Tick += (_, _) => Refresh();
+        _timer.Tick += (_, _) => _refresh.Poll();
+        ThemeService.ThemeChanged += OnThemeChanged;
+        _deviceEvents = new DeviceEventMonitor(_app.Dispatcher, _refresh.DeviceChanged, OnDisplaySettingsChanged);
     }
 
     /// <summary>记录托盘图标的锚点（此刻菜单尚未弹出，光标就在图标上）。</summary>
@@ -346,6 +377,8 @@ internal sealed class TrayContext : IDisposable
     /// <summary>在 WPF 消息循环启动后开始轮询。</summary>
     public void Start()
     {
+        UpdateIcon();
+        _tray.Text = "battery-tray · 正在读取设备电量";
         Refresh();
         _timer.Start();
     }
@@ -357,19 +390,75 @@ internal sealed class TrayContext : IDisposable
         _ => AppPalette.IsSystemDark(),
     };
 
+    private void OnThemeChanged()
+    {
+        if (_exiting || _disposed) return;
+        if (!_app.Dispatcher.CheckAccess())
+        {
+            _app.Dispatcher.BeginInvoke(OnThemeChanged);
+            return;
+        }
+        _dark = ThemeService.CurrentTheme == AppTheme.Dark;
+        UpdateIcon();
+    }
+
     private System.Windows.Forms.ContextMenuStrip BuildMenu()
     {
         var menu = new System.Windows.Forms.ContextMenuStrip { ShowImageMargin = false };
         // 菜单弹出前再记一次锚点，避免按下与弹出之间有鼠标移动
         menu.Opening += (_, _) => CaptureAnchor();
 
-        menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem(
-            "查看设备", null, (_, _) => ShowDetails()));
+        var devicesMenu = new System.Windows.Forms.ToolStripMenuItem("设备详情");
+        menu.Opening += (_, _) =>
+        {
+            foreach (var item in devicesMenu.DropDownItems.Cast<System.Windows.Forms.ToolStripItem>().ToArray()) item.Dispose();
+            devicesMenu.DropDownItems.Clear();
+            foreach (var reading in TaskbarCapsule.OrderByPriority(_readings, _settings.PinnedDeviceKeys))
+            {
+                string value = reading.DisplayStatus;
+                bool pinned = _settings.PinnedDeviceKeys.Contains(reading.Key, StringComparer.Ordinal);
+                string label = $"{(pinned ? "★ " : "")}{reading.Name} · {value}";
+                devicesMenu.DropDownItems.Add(new System.Windows.Forms.ToolStripMenuItem(label, null,
+                    (_, _) => ShowDeviceDetails(reading, AnchorX, AnchorY)));
+                var pinItem = new System.Windows.Forms.ToolStripMenuItem(
+                    pinned ? "取消固定" : "固定到最前", null, (_, _) => TogglePinned(reading));
+                devicesMenu.DropDownItems.Add(pinItem);
+            }
+            devicesMenu.Enabled = devicesMenu.DropDownItems.Count > 0;
+        };
+        menu.Items.Add(devicesMenu);
         menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem(
             "立即刷新", null, (_, _) => Refresh()));
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem(
             "设置", null, (_, _) => ShowSettings()));
+        var themes = new System.Windows.Forms.ToolStripMenuItem("外观主题");
+        foreach (var (mode, label) in new[] { ("system", "跟随系统"), ("light", "浅色模式"), ("dark", "深色模式") })
+        {
+            var item = new System.Windows.Forms.ToolStripMenuItem(label) { Tag = mode };
+            item.Click += (_, _) =>
+            {
+                _settings.ThemeMode = mode;
+                _settings.Save();
+                ThemeService.SetThemeMode(mode);
+            };
+            themes.DropDownItems.Add(item);
+        }
+        menu.Opening += (_, _) =>
+        {
+            foreach (System.Windows.Forms.ToolStripMenuItem item in themes.DropDownItems)
+                item.Checked = item.Tag as string == ThemeService.ConfiguredThemeMode;
+        };
+        menu.Items.Add(themes);
+        var capsules = new System.Windows.Forms.ToolStripMenuItem("显示电量胶囊");
+        capsules.Click += (_, _) =>
+        {
+            _settings.TaskbarCapsules = !_settings.TaskbarCapsules;
+            _settings.Save();
+            SyncCapsules();
+        };
+        menu.Opening += (_, _) => capsules.Checked = _settings.TaskbarCapsules;
+        menu.Items.Add(capsules);
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem(
             "退出", null, (_, _) => ExitApp()));
@@ -379,27 +468,32 @@ internal sealed class TrayContext : IDisposable
 
     private void Refresh()
     {
+        if (!_exiting && !_disposed) _refresh.Request();
+    }
+
+    private void ApplyReadings(List<DeviceReading> readings)
+    {
+        if (_exiting || _disposed) return;
         try
         {
-            _readings = DeviceReader.ReadAll(_settings);
+            _readings = readings;
             UpdateIcon();
             UpdateTooltip();
             CheckNotifications();
+            SyncCapsules();
 
-            if (_card != null && _card.IsVisible)
-            {
-                _card.UpdateData(_readings);
-            }
+            if (_deviceCard is { IsVisible: true } card) card.UpdateData(_readings);
+            _settingsWindow?.UpdateDevices(_readings);
         }
-        catch
+        catch (Exception ex)
         {
-            // 单次刷新失败不应让托盘消失
+            Console.Error.WriteLine($"Failed to display device readings: {ex}");
         }
     }
 
     private void UpdateIcon()
     {
-        var icon = TrayIconRenderer.Render(_readings, _dark);
+        var icon = TrayIconRenderer.Render(_readings, _dark, _settings.TrayDisplayMode, _settings.LowThreshold);
 
         // 先赋值再销毁旧图标：顺序反了会出现瞬间无图标
         var previous = _currentIcon;
@@ -408,38 +502,36 @@ internal sealed class TrayContext : IDisposable
         previous?.Dispose();
     }
 
+    private void SyncCapsules()
+    {
+        if (_exiting || _disposed) return;
+        if (!_settings.TaskbarCapsules)
+        {
+            _capsules?.Dispose();
+            _capsules = null;
+            return;
+        }
+        if (_capsules == null)
+        {
+            _capsules = new TaskbarCapsule(_settings, ShowDeviceDetails, ShowSettings, () =>
+            {
+                _settings.TaskbarCapsules = false;
+                _settings.Save();
+                SyncCapsules();
+            })
+            {
+                IsDeviceCardAt = point => _deviceCard?.ContainsScreenPoint(point) == true
+            };
+        }
+        _capsules.UpdateReadings(_readings);
+    }
+
     private void UpdateTooltip()
     {
-        var online = _readings.Where(r => r.IsOnline && r.Percent >= 0)
-                              .OrderBy(r => r.Percent)
-                              .ToList();
-
-        string text;
-        if (online.Count == 0)
-        {
-            text = _readings.Count > 0
-                ? "battery-tray · 设备均未读到电量"
-                : "battery-tray · 未检测到设备";
-        }
-        else
-        {
-            var lines = new List<string> { "battery-tray" };
-            foreach (var r in online)
-            {
-                // 每行走共享的 DeviceLine。
-                // provider 已经统一过状态词，这里是兜底 —— 万一哪个 provider
-                // 又把电量档位（「良好」「充足」）塞进 StatusText，提示里
-                // 也只会出现「放电中」，不会再混量纲。
-                lines.Add(BatteryStatusText.DeviceLine(
-                    r.Name, r.Percent, r.IsOnline, r.ChargeStateKnown,
-                    r.IsCharging, r.StatusText));
-            }
-            // 托盘提示上限约 127 字符，超出会被截断
-            text = string.Join("\n", lines);
-            if (text.Length > 120) text = text.Substring(0, 120);
-        }
-
-        _tray.Text = text;
+        var lines = _readings.OrderBy(r => r.DisplayPercent >= 0 ? r.DisplayPercent : int.MaxValue)
+            .Select(r => r.SummaryLine);
+        string text = _readings.Count == 0 ? "battery-tray · 未检测到设备" : "battery-tray\n" + string.Join("\n", lines);
+        _tray.Text = text.Length > 120 ? text[..120] : text;
     }
 
     /// <summary>
@@ -450,42 +542,78 @@ internal sealed class TrayContext : IDisposable
     /// </summary>
     private void CheckNotifications()
     {
-        if (!_settings.NotifyEnabled) return;
+        var now = DateTime.Now;
+        bool fullscreen = _capsules is { IsVisible: true }
+            ? _capsules.IsFullscreenOnMonitor
+            : TaskbarInterop.IsForegroundFullscreen();
+        bool quiet = _settings.QuietHoursEnabled && NotificationPolicy.IsQuietTime(
+            now.TimeOfDay, _settings.QuietStartMinutes, _settings.QuietEndMinutes);
+        bool deferred = quiet || (_settings.SuppressFullscreenNotifications && fullscreen);
 
         foreach (var r in _readings)
         {
-            if (!r.IsOnline || r.Percent < 0 || r.IsCharging) continue;
-
-            int threshold = r.Percent <= _settings.CriticalThreshold
-                ? _settings.CriticalThreshold
-                : r.Percent <= _settings.LowThreshold
-                    ? _settings.LowThreshold
-                    : -1;
-            if (threshold < 0) continue;
-
-            _lastNotified.TryGetValue(r.Key, out int last);
-            if (!Protocols.ShouldNotify(r.Percent, r.IsCharging, threshold, last))
+            _lastNotified.TryGetValue(r.Key, out var previous);
+            var decision = NotificationPolicy.Evaluate(r, _settings, _lastNotified, now);
+            if (decision.SawChargingFull)
+            {
+                _lastNotified[r.Key] = new(100, decision.ChargingFullSince, true);
+                _pendingAlerts.Remove(r.Key);
                 continue;
+            }
+            if (decision.Kind == BatteryAlertKind.None)
+            {
+                // 电量仍高于阈值，清掉之前的延后项，避免条件恢复后误发旧提醒。
+                if (r.IsOnline && r.Percent > _settings.LowThreshold) _pendingAlerts.Remove(r.Key);
+                if (r.IsOnline && !r.IsCharging && r.Percent >= 0 && r.ChargeStateKnown &&
+                    previous.Percent != r.Percent)
+                    _lastNotified[r.Key] = new(r.Percent, previous.LastAt, false);
+                continue;
+            }
+            if (deferred)
+            {
+                if (decision.Kind != BatteryAlertKind.ChargeComplete)
+                    _pendingAlerts[r.Key] = decision;
+                continue;
+            }
+            _pendingAlerts.Remove(r.Key);
 
-            bool critical = threshold == _settings.CriticalThreshold;
-            _tray.BalloonTipTitle = critical ? "电量严重不足" : "电量偏低";
-            _tray.BalloonTipText = critical
-                ? $"{r.Name} 仅剩 {r.Percent}%，请尽快充电。"
-                : $"{r.Name} 剩余 {r.Percent}%，建议充电。";
-            _tray.BalloonTipIcon = critical
-                ? System.Windows.Forms.ToolTipIcon.Warning
-                : System.Windows.Forms.ToolTipIcon.Info;
-            _tray.ShowBalloonTip(6000);
-
-            _lastNotified[r.Key] = r.Percent;
+            BatteryNotifications.Show(_tray, r, decision);
+            _lastNotified[r.Key] = new(r.Percent, now, r.ChargeStateKnown ? r.IsCharging : null);
         }
 
-        // 已离线或已换设备的记录清掉，下次低电量能重新提醒
-        var keys = _readings.Where(x => x.IsOnline).Select(x => x.Key).ToHashSet();
-        foreach (var stale in _lastNotified.Keys.Where(k => !keys.Contains(k)).ToList())
+        if (!deferred)
         {
-            _lastNotified.Remove(stale);
+            foreach (var key in _pendingAlerts.Keys.ToList())
+            {
+                var reading = _readings.FirstOrDefault(r => r.Key == key);
+                if (reading is { IsRetrying: true }) continue;
+                if (reading == null || !reading.IsOnline || reading.Percent < 0 || reading.IsCharging)
+                {
+                    _pendingAlerts.Remove(key);
+                    continue;
+                }
+                // 延后期间如果电量变化，以最新读数为准重新生成文案。
+                var latest = NotificationPolicy.Evaluate(reading, _settings, new Dictionary<string, NotificationPolicy.TrackedAlert>(), now);
+                if (latest.Kind == BatteryAlertKind.None) { _pendingAlerts.Remove(key); continue; }
+                BatteryNotifications.Show(_tray, reading, latest);
+                _lastNotified[key] = new(reading.Percent, now, reading.ChargeStateKnown ? reading.IsCharging : null);
+                _pendingAlerts.Remove(key);
+            }
         }
+
+        var keys = _readings.Where(x => x.IsOnline || x.IsRetrying).Select(x => x.Key).ToHashSet();
+        foreach (var stale in _lastNotified.Keys.Where(k => !keys.Contains(k)).ToList())
+            _lastNotified.Remove(stale);
+        foreach (var stale in _pendingAlerts.Keys.Where(k => !keys.Contains(k)).ToList())
+            _pendingAlerts.Remove(stale);
+    }
+
+    private void OnDisplaySettingsChanged()
+    {
+        if (_exiting || _disposed) return;
+        _dark = ResolveDark();
+        UpdateIcon();
+        UpdateTooltip();
     }
 
     private void OnTrayClick(object? sender, System.Windows.Forms.MouseEventArgs e)
@@ -497,66 +625,113 @@ internal sealed class TrayContext : IDisposable
     }
 
     /// <summary>
-    /// 显示或收起设备卡片。
-    ///
-    /// 复用同一个窗口实例（收起走 Hide，不 Close）。
-    /// 早先每次点击都 new 一个窗口，导致每次都重建整棵视觉树，
-    /// 表现为「窗口很大、每次都在同一位置重新弹出」（用户反馈过）。
+    /// 托盘左键默认打开最低电量设备的独立气泡。
     /// </summary>
     private void ShowDetails()
     {
-        int ax = AnchorX, ay = AnchorY;
+        var selected = TaskbarCapsule.OrderByPriority(_readings, _settings.PinnedDeviceKeys).FirstOrDefault();
+        if (selected != null) ShowDeviceDetails(selected, AnchorX, AnchorY);
+    }
 
-        if (_card == null || !_card.IsLoaded)
+    private void ShowDeviceDetails(DeviceReading reading, double anchorX, double anchorY)
+    {
+        // NotifyIcon 的原生消息可能在 WPF 创建 HWND 的等待过程中再次进入。
+        // 退出原生点击回调后再开窗，直到 Show 返回前只处理一次。
+        if (_detailsPending || _exiting || _disposed) return;
+        _detailsPending = true;
+        _app.Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
         {
-            _card = new DeviceCardWindow(_readings, _settings, ShowSettings);
-            _card.Closed += (_, _) => _card = null;
-        }
+            try
+            {
+                if (!_exiting && !_disposed) ToggleDeviceDetails(reading, anchorX, anchorY);
+            }
+            finally { _detailsPending = false; }
+        }));
+    }
 
-        // 先刷新数据，再按锚点切换显示位置
-        _card.UpdateData(_readings);
-        _card.ToggleNear(ax, ay);
+    private void ToggleDeviceDetails(DeviceReading reading, double anchorX, double anchorY)
+    {
+        if (_deviceCard == null)
+        {
+            _deviceCard = new DeviceCardWindow(reading, ShowSettings, Refresh)
+            {
+                IsDeviceCapsuleAt = point => _capsules?.IsDeviceCapsuleAt(point) == true
+            };
+            _deviceCard.Closed += (_, _) => _deviceCard = null;
+        }
+        _deviceCard.ShowReading(reading, anchorX, anchorY, SystemParameters.ClientAreaAnimation);
+    }
+
+    private void TogglePinned(DeviceReading reading)
+    {
+        if (string.IsNullOrEmpty(reading.Key)) return;
+        if (_settings.PinnedDeviceKeys.Contains(reading.Key, StringComparer.Ordinal))
+            _settings.PinnedDeviceKeys.Remove(reading.Key);
+        else
+            _settings.PinnedDeviceKeys.Add(reading.Key);
+        _settings.NormalizeNotificationSettings();
+        _settings.Save();
+        SyncCapsules();
     }
 
     private void ShowSettings()
     {
-        if (_settingsWindow == null || !_settingsWindow.IsLoaded)
+        if (_exiting || _disposed || _openingSettings) return;
+        if (_settingsWindow != null)
         {
-            _settingsWindow = new BatterySettingsWindow(_settings);
+            if (_settingsWindow.IsLoaded) _settingsWindow.Activate();
+            return;
+        }
+        _openingSettings = true;
+        try
+        {
+            _settingsWindow = new BatterySettingsWindow(_settings, _readings);
             _settingsWindow.Closed += (_, _) =>
             {
                 _settingsWindow = null;
+                if (_exiting) return;
                 // 配置已由设置窗口自行落盘，这里只同步运行期状态
                 _dark = ResolveDark();
                 ThemeService.SetThemeMode(_settings.ThemeMode);
-                ThemeService.SetAcrylicEnabled(_settings.AcrylicEnabled);
+                ThemeService.SetMaterial(_settings.Material);
                 _timer.Interval = TimeSpan.FromSeconds(Math.Max(5, _settings.Interval));
+                SyncCapsules();
                 Refresh();
             };
             _settingsWindow.Show();
-            _settingsWindow.Activate();
+            _settingsWindow?.Activate();
         }
-        else
-        {
-            _settingsWindow.Activate();
-        }
+        finally { _openingSettings = false; }
     }
 
-    private void ExitApp()
+    internal void ExitApp()
     {
+        if (_exiting) return;
+        _exiting = true;
+        _refresh.Dispose();
+        _deviceEvents.Dispose();
+        ThemeService.ThemeChanged -= OnThemeChanged;
         _timer.Stop();
         _tray.Visible = false;
-        _tray.Dispose();
-        _currentIcon?.Dispose();
         _settingsWindow?.Close();
-        _card?.Close();
+        _capsules?.Dispose();
+        _deviceCard?.Close();
         _app.Shutdown();
     }
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
+        _refresh.Dispose();
+        _deviceEvents.Dispose();
+        ThemeService.ThemeChanged -= OnThemeChanged;
+        BatteryTimeline.Flush();
+        MemoryOptimizer.Stop();
         _timer.Stop();
         _tray.Dispose();
         _currentIcon?.Dispose();
+        _capsules?.Dispose();
+        _deviceCard?.Close();
     }
 }

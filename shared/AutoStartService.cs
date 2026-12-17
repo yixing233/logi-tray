@@ -52,6 +52,7 @@ public static class AutoStartService
     /// <summary>启动项是否已启用且指向当前程序。</summary>
     public static bool IsEnabled()
     {
+        if (AppIdentity.IsDevelopment) return false;
         string? cmd = RegisteredCommand;
         if (string.IsNullOrWhiteSpace(cmd)) return false;
 
@@ -63,6 +64,7 @@ public static class AutoStartService
     /// <summary>启用开机自启。返回是否成功。</summary>
     public static bool Enable()
     {
+        if (AppIdentity.IsDevelopment) return false;
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(RunKey, true)
@@ -81,6 +83,7 @@ public static class AutoStartService
     /// <summary>关闭开机自启。返回是否成功。</summary>
     public static bool Disable()
     {
+        if (AppIdentity.IsDevelopment) return false;
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(RunKey, true);
@@ -99,9 +102,26 @@ public static class AutoStartService
     /// <summary>按需同步启动项状态，使其与配置保持一致。</summary>
     public static bool Apply(bool enabled) => enabled ? Enable() : Disable();
 
+    /// <summary>消费安装器本次选择，使旧配置不会覆盖安装向导中的自启选择。</summary>
+    public static bool? ConsumeInstallerChoice() => AppIdentity.IsDevelopment ? null : ConsumeInstallerChoice(@"Software\battery-tray\Installer");
+
+    internal static bool? ConsumeInstallerChoice(string installerKey)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(installerKey, true);
+            if (key?.GetValue("PendingAutostart") is not string value) return null;
+            bool? selected = value switch { "1" => true, "0" or "" => false, _ => null };
+            if (selected.HasValue) key.DeleteValue("PendingAutostart", false);
+            return selected;
+        }
+        catch { return null; }
+    }
+
     /// <summary>旧版已启用自启时，改为指向当前程序；新设置显式关闭时清理旧项。</summary>
     public static void MigrateLegacyEntry(bool configuredEnabled, bool configFileExisted)
     {
+        if (AppIdentity.IsDevelopment) return;
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(RunKey, true);
@@ -118,6 +138,7 @@ public static class AutoStartService
     /// </summary>
     public static bool ResolveInitialState(bool configuredEnabled, bool configFileExisted)
     {
+        if (AppIdentity.IsDevelopment) return false;
         if (!configFileExisted)
         {
             return IsEnabled();
