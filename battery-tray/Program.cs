@@ -62,6 +62,7 @@ internal static class Program
         using var mutex = new Mutex(true, AppIdentity.MutexName, out bool created);
         if (!created) return 0;
 
+        AppIdentity.ConfigureNotificationIdentity();
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
 
         AppIdentity.MigrateLegacyData();
@@ -326,7 +327,6 @@ internal sealed class TrayContext : IDisposable
 
         _tray = new System.Windows.Forms.NotifyIcon
         {
-            Visible = true,
             ContextMenuStrip = BuildMenu(),
         };
         _tray.MouseDown += (_, _) => CaptureAnchor();
@@ -378,6 +378,7 @@ internal sealed class TrayContext : IDisposable
     public void Start()
     {
         UpdateIcon();
+        _tray.Visible = true;
         _tray.Text = "battery-tray · 正在读取设备电量";
         Refresh();
         _timer.Start();

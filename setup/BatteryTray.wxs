@@ -5,6 +5,7 @@
   <?ifndef InstallerRegistryKey ?><?define InstallerRegistryKey="Software\battery-tray\Installer" ?><?endif?>
   <?ifndef StartupValueName ?><?define StartupValueName="battery-tray" ?><?endif?>
   <?ifndef DesktopShortcutName ?><?define DesktopShortcutName="battery-tray" ?><?endif?>
+  <?ifndef AppUserModelId ?><?define AppUserModelId="yixing233.BatteryTray" ?><?endif?>
   <Package Name="battery-tray" Manufacturer="yixing233" Version="$(var.AppVersion)"
            UpgradeCode="$(var.UpgradeCode)" Scope="perUser"
            InstallerVersion="500" Compressed="yes" Language="2052" Codepage="936">
@@ -97,7 +98,9 @@
     <Component Id="AppShortcuts" Directory="AppMenuFolder" Guid="*"
                Condition="NOT BATTERYTRAYTEST">
       <Shortcut Id="AppShortcut" Name="battery-tray" Target="[INSTALLFOLDER]battery-tray.exe"
-                WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
+                WorkingDirectory="INSTALLFOLDER" Icon="AppIcon">
+        <ShortcutProperty Id="AppMenuUserModelId" Key="System.AppUserModel.ID" Value="$(var.AppUserModelId)" />
+      </Shortcut>
       <Shortcut Id="UninstallShortcut" Name="卸载 battery-tray" Target="[System64Folder]msiexec.exe"
                 Arguments="/x [ProductCode]" />
       <RemoveFolder Id="RemoveAppMenu" On="uninstall" />
@@ -149,7 +152,9 @@
     <Component Id="DesktopShortcut" Directory="DesktopFolder" Guid="*" Transitive="yes"
                Condition="DESKTOPSHORTCUT=&quot;1&quot;">
       <Shortcut Id="DesktopAppShortcut" Name="$(var.DesktopShortcutName)"
-                Target="[INSTALLFOLDER]battery-tray.exe" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
+                Target="[INSTALLFOLDER]battery-tray.exe" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon">
+        <ShortcutProperty Id="DesktopUserModelId" Key="System.AppUserModel.ID" Value="$(var.AppUserModelId)" />
+      </Shortcut>
       <RegistryValue Root="HKCU" Key="$(var.InstallerRegistryKey)" Name="DesktopShortcutInstalled"
                      Type="integer" Value="1" KeyPath="yes" />
     </Component>

@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32;
 
 namespace BatteryTray.Shared;
 
@@ -12,12 +14,62 @@ public static class AppIdentity
     public const string Name = "battery-tray";
     public const string LegacyName = "multi-tray";
 
+    /// <summary>Windows 通知、任务栏和快捷方式共用的应用身份。</summary>
+    public const string AppUserModelId = "yixing233.BatteryTray";
+
+    private const string AppUserModelClassesKey = @"Software\Classes\AppUserModelId";
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = true)]
+    private static extern int SetCurrentProcessExplicitAppUserModelID(string appUserModelId);
+
     /// <summary>
     /// 沿用旧版互斥体，避免改名后与已运行的 multi-tray 争抢 HID 接收器。
     /// </summary>
     public const string MutexName = "multi_tray_SingleInstance";
 
     public static bool IsDevelopment => Environment.GetEnvironmentVariable("BATTERY_TRAY_DEVELOPMENT") == "1";
+
+    /// <summary>在创建窗口和通知图标前设置应用身份，让通知来源图标不再由 Shell 猜测。</summary>
+    public static void ConfigureNotificationIdentity(string? iconPath = null)
+    {
+        try
+        {
+            int result = SetCurrentProcessExplicitAppUserModelID(AppUserModelId);
+            if (result < 0) Console.Error.WriteLine($"Failed to set AppUserModelID: 0x{result:X8}");
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            Console.Error.WriteLine($"Failed to set AppUserModelID: {ex.Message}");
+        }
+
+        string icon = iconPath ?? Path.Combine(AppContext.BaseDirectory, "app.png");
+        if (!Path.IsPathFullyQualified(icon) || !File.Exists(icon)) return;
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey($@"{AppUserModelClassesKey}\{AppUserModelId}");
+            if (key != null) ApplyUserModelRegistration(key, Name, Path.GetFullPath(icon));
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException)
+        {
+            Console.Error.WriteLine($"Failed to register notification identity: {ex.Message}");
+        }
+    }
+
+    internal static bool ApplyUserModelRegistration(RegistryKey key, string displayName, string iconUri)
+    {
+        bool changed = false;
+        if (!string.Equals(key.GetValue("DisplayName") as string, displayName, StringComparison.Ordinal))
+        {
+            key.SetValue("DisplayName", displayName, RegistryValueKind.String);
+            changed = true;
+        }
+        if (!string.Equals(key.GetValue("IconUri") as string, iconUri, StringComparison.Ordinal))
+        {
+            key.SetValue("IconUri", iconUri, RegistryValueKind.String);
+            changed = true;
+        }
+        return changed;
+    }
 
     /// <summary>数据目录：%LOCALAPPDATA%\{Name}</summary>
     public static string DataDirectory

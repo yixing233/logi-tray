@@ -778,6 +778,27 @@ public static class ProtocolTests
         CheckEq("应用名", AppIdentity.Name, "battery-tray");
         CheckEq("主程序文件名", AppIdentity.ExecutableName, "battery-tray.exe");
         CheckEq("旧版单实例兼容", AppIdentity.MutexName, "multi_tray_SingleInstance");
+        CheckEq("通知应用身份稳定", AppIdentity.AppUserModelId, "yixing233.BatteryTray");
+        Check("通知应用身份不含空白", !AppIdentity.AppUserModelId.Any(char.IsWhiteSpace));
+
+        string modelKeyPath = @"Software\battery-tray\Tests\AppUserModelId\" + Guid.NewGuid().ToString("N");
+        try
+        {
+            using var modelKey = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(modelKeyPath)!;
+            Check("首次写入通知身份与图标",
+                AppIdentity.ApplyUserModelRegistration(modelKey, AppIdentity.Name, @"C:\fixture\app.png"));
+            CheckEq("通知显示名", modelKey.GetValue("DisplayName"), "battery-tray");
+            CheckEq("通知来源图标指向固定文件", modelKey.GetValue("IconUri"), @"C:\fixture\app.png");
+            Check("相同的身份信息不重复写入",
+                !AppIdentity.ApplyUserModelRegistration(modelKey, AppIdentity.Name, @"C:\fixture\app.png"));
+            Check("图标位置变化时更新身份",
+                AppIdentity.ApplyUserModelRegistration(modelKey, AppIdentity.Name, @"C:\fixture\updated.png"));
+            CheckEq("更新后的来源图标", modelKey.GetValue("IconUri"), @"C:\fixture\updated.png");
+        }
+        finally
+        {
+            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(modelKeyPath, false);
+        }
 
         string root = Path.Combine(Path.GetTempPath(), "battery-tray-migration-" + Guid.NewGuid());
         string oldDir = Path.Combine(root, AppIdentity.LegacyName);

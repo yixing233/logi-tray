@@ -141,6 +141,11 @@ def main():
     checkboxes = database_rows(package,
         "SELECT `Property` FROM `Control` WHERE `Dialog_`='BatteryOptionsDlg' AND `Type`='CheckBox'", 1)
     assert set(checkboxes) == {("AUTOSTART",), ("DESKTOPSHORTCUT",)}, checkboxes
+    shortcut_identity = database_rows(package, "SELECT * FROM MsiShortcutProperty", 4)
+    assert {(row[1], row[2], row[3]) for row in shortcut_identity} == {
+        ("AppShortcut", "System.AppUserModel.ID", "yixing233.BatteryTray"),
+        ("DesktopAppShortcut", "System.AppUserModel.ID", "yixing233.BatteryTray"),
+    }, shortcut_identity
     assert property_value(package, "WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT") == "安装完成后启动 battery-tray"
     launch = database_rows(package, "SELECT `Source`, `Target` FROM `CustomAction` WHERE `Action`='LaunchBatteryTray'", 2)
     assert launch == [("Fileb978022db483f5053784", "--after-install")], launch

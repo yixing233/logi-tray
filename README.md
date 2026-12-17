@@ -73,7 +73,7 @@ Windows 多品牌无线设备电量托盘工具，支持鼠标、键盘与耳机
 
 运行环境：Windows 10 / 11 x64，以及 [.NET Desktop Runtime 8.0 x64](https://dotnet.microsoft.com/zh-cn/download/dotnet/8.0)。安装器会检查运行时，安装到当前用户目录，无需管理员权限。
 
-当前源码版本为 **1.10.0**，本地安装包为 `release/battery-tray-v1.10.0-setup.msi`。双击 MSI 通过 Windows Installer 安装；源码打包与线上发布分别执行，线上版本见 [Releases](https://github.com/yixing233/logi-tray/releases)。
+当前源码版本为 **1.10.1**，本地安装包为 `release/battery-tray-v1.10.1-setup.msi`。双击 MSI 通过 Windows Installer 安装；源码打包与线上发布分别执行，线上版本见 [Releases](https://github.com/yixing233/logi-tray/releases)。
 
 安装向导在“目标文件夹”之后提供“安装选项”页，可分别选择“开机自动启动 battery-tray”和“创建桌面快捷方式”。全新安装默认不勾选；升级时读取现有自启状态和上次桌面快捷方式选择。开始菜单入口自动创建，修复会保留选择。安装时的自启选择会在下次运行时同步到应用设置，优先于旧配置中的自启值。
 
@@ -199,7 +199,7 @@ python tools/package_release.py
 真实安装验证：
 
 ```powershell
-python tools/verify_msi.py release/battery-tray-v1.10.0-setup.msi
+python tools/verify_msi.py release/battery-tray-v1.10.1-setup.msi
 ```
 
 验证工具使用独立产品标识、组件、注册表项、启动项、桌面快捷方式和用户目录，测试安装、升级、损坏文件修复、选项开启与关闭、旧文件清理和卸载。安装完成后的启动动作用隔离目录中的测试程序验证路径和参数；当前安装和旧版卸载登记保持不变，设置与旧版电量记录通过哈希核对。测试日志保存在 `release/msi-verification-*`。
