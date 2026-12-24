@@ -776,9 +776,9 @@ internal static class Shot
                     previousLayer = layer;
                 }
             }
-            layers?.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0,
-                System.Windows.Input.MouseButton.Left) { RoutedEvent = UIElement.PreviewMouseLeftButtonUpEvent });
-            if (clicked != null) { bad++; Console.WriteLine("[capsule-check] stack expansion invoked device click"); }
+            if (TaskbarCapsule.ShouldOpenCollapsedDetails(readings.Count))
+            { bad++; Console.WriteLine("[capsule-check] multi-device stack should expand before opening details"); }
+            capsule.TransitionLayout(true);
             bad += CheckCapsuleMotion(win, row, outDir, mode);
             var (_, expandedTexts, expandedRoot, _) = Render(win, Path.Combine(outDir, $"capsules_expanded_{mode}.png"));
             bad += Check(expandedTexts, "capsules-expanded/" + mode, new[] { "78%", "100%", "--" });
@@ -1132,9 +1132,7 @@ internal static class Shot
         }
         var viewport = FindElements<System.Windows.Controls.ScrollViewer>((DependencyObject)capsule.Content).Single();
         var row = (System.Windows.Controls.StackPanel)viewport.Content;
-        FindElements<System.Windows.Controls.Grid>(row).Find(g => System.Windows.Automation.AutomationProperties.GetName(g) == "展开设备堆叠，共 2 台设备")?.RaiseEvent(
-            new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0, System.Windows.Input.MouseButton.Left)
-                { RoutedEvent = UIElement.PreviewMouseLeftButtonUpEvent });
+        capsule.TransitionLayout(true);
         var testBar = new UnmanagedMethods.RECT { Left = 0, Top = 1032, Right = 1920, Bottom = 1080 };
         var narrowArea = new UnmanagedMethods.RECT { Left = 1000, Top = 1032, Right = 1160, Bottom = 1080 };
         var narrowSize = capsule.MeasureForTaskbar(testBar, new DpiScale(1, 1), narrowArea);

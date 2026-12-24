@@ -38,6 +38,9 @@ public static class ProtocolTests
         TestMchose();
         TestDeviceProfiles();
         TestBluetoothBattery();
+        TestRefreshScheduler();
+        TestFeatureSettings();
+        TestCollapsedCapsuleClick();
         TestAtk1();
         TestAtk2();
         TestEchoRejection();
@@ -72,6 +75,49 @@ public static class ProtocolTests
         }
         Console.WriteLine("协议解析层自检未通过（FAIL）");
         return 1;
+    }
+
+    private static void TestRefreshScheduler()
+    {
+        Console.WriteLine("\n[刷新调度]");
+        CheckEq("调度器保留用户最小间隔", RefreshScheduler.NextDelay(1, new RefreshActivity()), TimeSpan.FromSeconds(5));
+        CheckEq("重试两秒", RefreshScheduler.NextDelay(30, new RefreshActivity(HasRetryingDevices: true)), TimeSpan.FromSeconds(2));
+        CheckEq("充电设备加速", RefreshScheduler.NextDelay(30, new RefreshActivity(HasChargingDevices: true)), TimeSpan.FromSeconds(10));
+        CheckEq("检查状态加速", RefreshScheduler.NextDelay(30, new RefreshActivity(IsInspecting: true)), TimeSpan.FromSeconds(10));
+        CheckEq("失败退避", RefreshScheduler.NextDelay(30, new RefreshActivity(ConsecutiveFailures: 3)), TimeSpan.FromSeconds(8));
+        CheckEq("稳定状态使用配置", RefreshScheduler.NextDelay(45, new RefreshActivity()), TimeSpan.FromSeconds(45));
+        CheckEq("关闭自适应后使用固定间隔",
+            RefreshScheduler.NextDelay(30, new RefreshActivity(HasChargingDevices: true), adaptiveEnabled: false),
+            TimeSpan.FromSeconds(30));
+    }
+
+    private static void TestFeatureSettings()
+    {
+        Console.WriteLine("\n[新增功能开关配置]");
+        var legacy = System.Text.Json.JsonSerializer.Deserialize<BatterySettings>("{}")!;
+        Check("旧配置默认启用 USB 存储监控", legacy.UsbStorageMonitorEnabled);
+        Check("旧配置默认启用自适应刷新", legacy.AdaptiveRefreshEnabled);
+        Check("旧配置默认读取蓝牙充电状态", legacy.BluetoothChargeStateEnabled);
+
+        string json = System.Text.Json.JsonSerializer.Serialize(new BatterySettings
+        {
+            UsbStorageMonitorEnabled = false,
+            AdaptiveRefreshEnabled = false,
+            BluetoothChargeStateEnabled = false,
+        });
+        using var document = System.Text.Json.JsonDocument.Parse(json);
+        Check("USB 监控开关持久化", document.RootElement.GetProperty("usb_storage_monitor_enabled").GetBoolean() == false);
+        Check("自适应刷新开关持久化", document.RootElement.GetProperty("adaptive_refresh_enabled").GetBoolean() == false);
+        Check("蓝牙充电状态开关持久化", document.RootElement.GetProperty("bluetooth_charge_state_enabled").GetBoolean() == false);
+    }
+
+    private static void TestCollapsedCapsuleClick()
+    {
+        Console.WriteLine("\n[折叠胶囊点击]");
+        Check("单设备折叠胶囊点击直接打开详情",
+            TaskbarCapsule.ShouldOpenCollapsedDetails(1));
+        Check("多设备折叠堆叠点击先展开列表",
+            !TaskbarCapsule.ShouldOpenCollapsedDetails(3));
     }
 
     private static void TestDeviceProfiles()
@@ -238,6 +284,13 @@ public static class ProtocolTests
         Check("GATT 同名设备区分标识，百分比端点有效", first.Key != results[2].Key && first.Percent == 0 && results[2].Percent == 100);
         Check("GATT 保留设备种类和未知充电状态", first.Kind == DeviceKind.Mouse && !first.ChargeStateKnown &&
             !first.IsEstimated && first.StatusText == BatteryStatusText.ChargeUnknown);
+        Check("GATT 解析 Battery Power State 充电状态",
+            BluetoothBatteryProvider.ParseChargingState(new byte[] { 0x20 }) == true &&
+            BluetoothBatteryProvider.ParseChargingState(new byte[] { 0x10 }) == false &&
+            BluetoothBatteryProvider.ParseChargingState(new byte[] { 0x00 }) == null &&
+            BluetoothBatteryProvider.ParseChargingState(new byte[] { 0x30 }) == null &&
+            BluetoothBatteryProvider.ParseChargingState(Array.Empty<byte>()) == null &&
+            BluetoothBatteryProvider.ParseChargingState(new byte[] { 0x20, 0x00 }) == null);
         Check("GATT 低电量提醒", NotificationPolicy.Evaluate(first, new(), new(), DateTime.Now).Kind == BatteryAlertKind.Critical);
         var alerts = new Dictionary<string, NotificationPolicy.TrackedAlert> { [first.Key] = new(1, DateTime.Now, null) };
         Check("GATT 充电状态未知也遵守提醒冷却", NotificationPolicy.Evaluate(first, new(), alerts, DateTime.Now).Kind == BatteryAlertKind.None);
@@ -249,6 +302,111 @@ public static class ProtocolTests
             CancellationToken.None).GetAwaiter().GetResult().Single();
         BatteryHistory.ApplyTo(history, [offline], DateTime.Now);
         Check("改名后保留同一蓝牙设备的上次电量", offline is { LastKnownPercent: 0, Percent: -1, IsOnline: false });
+
+        var observed = new DateTime(2026, 12, 17, 9, 30, 0, DateTimeKind.Local);
+        var states = BluetoothBatteryProvider.ReadPairedAsync([
+            new("charging", "Mouse", true), new("not-charging", "Keyboard", true),
+            new("observed", "Headset", true)], (endpoint, _) =>
+            {
+                BluetoothBatteryProvider.Level? level = endpoint.Id switch
+                {
+                    "charging" => new(60, DeviceKind.Mouse, true),
+                    "not-charging" => new(50, DeviceKind.Keyboard, false),
+                    _ => new(40, DeviceKind.Other, null, observed),
+                };
+                return Task.FromResult(level);
+            }, CancellationToken.None).GetAwaiter().GetResult();
+        Check("GATT 充电状态写入现有 DeviceReading",
+            states[0] is { IsOnline: true, ChargeStateKnown: true, IsCharging: true,
+                StatusText: BatteryStatusText.Charging } &&
+            states[1] is { IsOnline: true, ChargeStateKnown: true, IsCharging: false,
+                StatusText: BatteryStatusText.Discharging } &&
+            states[2] is { IsOnline: true, ChargeStateKnown: false, IsCharging: false,
+                StatusText: BatteryStatusText.ChargeUnknown } && states[2].UpdatedAt == observed);
+
+        var cacheClock = new ManualTimeProvider();
+        var cachedProvider = new BluetoothBatteryProvider(cacheClock);
+        int cacheReads = 0;
+        Task<BluetoothBatteryProvider.Level?> CachedRead(CancellationToken _)
+        {
+            cacheReads++;
+            return Task.FromResult<BluetoothBatteryProvider.Level?>(
+                new(42, DeviceKind.Mouse, true, observed));
+        }
+        var cacheFirst = cachedProvider.ReadCachedAsync("mouse", CachedRead,
+            CancellationToken.None).GetAwaiter().GetResult();
+        cacheClock.Advance(TimeSpan.FromMilliseconds(1900));
+        var cacheHit = cachedProvider.ReadCachedAsync("mouse", CachedRead,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Check("GATT 成功结果在短 TTL 内复用并保留采样时间",
+            cacheReads == 1 && cacheHit == cacheFirst && cacheHit?.ObservedAt == observed);
+        cacheClock.Advance(TimeSpan.FromMilliseconds(200));
+        var cacheExpired = cachedProvider.ReadCachedAsync("mouse", CachedRead,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Check("GATT 成功缓存过期后重新读取", cacheReads == 2 && cacheExpired?.Percent == 42);
+
+        int failureReads = 0;
+        Task<BluetoothBatteryProvider.Level?> FailedRead(CancellationToken _)
+        {
+            failureReads++;
+            return Task.FromResult<BluetoothBatteryProvider.Level?>(null);
+        }
+        var failureFirst = cachedProvider.ReadCachedAsync("keyboard", FailedRead,
+            CancellationToken.None).GetAwaiter().GetResult();
+        cacheClock.Advance(TimeSpan.FromMilliseconds(900));
+        var failureHit = cachedProvider.ReadCachedAsync("keyboard", FailedRead,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Check("GATT 失败结果在短 TTL 内复用", failureFirst == null && failureHit == null &&
+            failureReads == 1);
+        cacheClock.Advance(TimeSpan.FromMilliseconds(200));
+        _ = cachedProvider.ReadCachedAsync("keyboard", FailedRead,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Check("GATT 失败缓存过期后重新读取", failureReads == 2);
+
+        var timedProvider = new BluetoothBatteryProvider(cacheClock, TimeSpan.FromMilliseconds(40));
+        var timedOut = timedProvider.ReadCachedAsync("timeout",
+            async token =>
+            {
+                await Task.Delay(Timeout.Infinite, token);
+                return (BluetoothBatteryProvider.Level?)null;
+            },
+            CancellationToken.None).GetAwaiter().GetResult();
+        Check("GATT 单设备独立超时返回无响应", timedOut == null);
+
+        var limitedProvider = new BluetoothBatteryProvider(cacheClock, TimeSpan.FromSeconds(5));
+        int active = 0;
+        int peak = 0;
+        var fourEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<BluetoothBatteryProvider.Level?> Hold(CancellationToken token)
+        {
+            int current = Interlocked.Increment(ref active);
+            int seen;
+            while (current > (seen = Volatile.Read(ref peak)) &&
+                   Interlocked.CompareExchange(ref peak, current, seen) != seen) { }
+            if (current == BluetoothBatteryProvider.MaxConcurrentReads)
+                fourEntered.TrySetResult();
+            try
+            {
+                await release.Task.WaitAsync(token);
+                return new(55, DeviceKind.Other);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref active);
+            }
+        }
+        var limited = Enumerable.Range(0, BluetoothBatteryProvider.MaxConcurrentReads + 4)
+            .Select(i => limitedProvider.ReadCachedAsync("limited-" + i, Hold, CancellationToken.None))
+            .ToArray();
+        fourEntered.Task.WaitAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        release.SetResult();
+        _ = Task.WhenAll(limited).GetAwaiter().GetResult();
+        Check("GATT 并发读取不超过固定上限",
+            peak == BluetoothBatteryProvider.MaxConcurrentReads &&
+            limited.All(task => task.Result is { Percent: 55 }));
     }
 
     private static void TestDevicePresence()
@@ -844,6 +1002,15 @@ public static class ProtocolTests
     {
         if (condition) { _passed++; }
         else { _failed++; _failures.Add(label); }
+    }
+
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Volatile.Read(ref _ticks);
+        public void Advance(TimeSpan duration) => Interlocked.Add(ref _ticks, duration.Ticks);
     }
 
     private static void CheckEq(string label, object? actual, object? expected)

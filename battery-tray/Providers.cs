@@ -40,6 +40,12 @@ public static class DeviceReader
         new BluetoothBatteryProvider(),
     };
 
+    internal static void Configure(BatterySettings settings)
+    {
+        foreach (var provider in All.OfType<BluetoothBatteryProvider>())
+            provider.SetChargeStateEnabled(settings.BluetoothChargeStateEnabled);
+    }
+
     /// <summary>
     /// 每轮只枚举一次 HID 接口，由所有已注册的读取器自动匹配设备。
     /// </summary>
@@ -66,14 +72,31 @@ public static class DeviceReader
 
         foreach (var provider in All)
         {
+            var started = Stopwatch.StartNew();
+            List<DeviceReading>? providerReadings = null;
+            Exception? providerError = null;
             try
             {
-                var r = provider.Read(interfaces);
-                if (r != null) results.AddRange(r);
+                providerReadings = provider.Read(interfaces);
+                if (providerReadings != null) results.AddRange(providerReadings);
             }
-            catch
+            catch (Exception ex)
             {
                 // 单个来源失败不影响其它来源
+                providerError = ex;
+            }
+            finally
+            {
+                RefreshDiagnostics.ProviderCompleted(
+                    0,
+                    "poll",
+                    provider.Id,
+                    started.Elapsed,
+                    providerReadings?.Count ?? 0,
+                    providerReadings?.Count(r => r.IsOnline) ?? 0,
+                    timedOut: false,
+                    providerError?.GetType().FullName,
+                    providerError?.HResult);
             }
         }
 

@@ -156,6 +156,15 @@ public sealed class BatterySettings
     [System.Text.Json.Serialization.JsonPropertyName("taskbar_capsules")]
     public bool TaskbarCapsules { get; set; } = true;
 
+    [System.Text.Json.Serialization.JsonPropertyName("adaptive_refresh_enabled")]
+    public bool AdaptiveRefreshEnabled { get; set; } = true;
+
+    [System.Text.Json.Serialization.JsonPropertyName("bluetooth_charge_state_enabled")]
+    public bool BluetoothChargeStateEnabled { get; set; } = true;
+
+    [System.Text.Json.Serialization.JsonPropertyName("usb_storage_monitor_enabled")]
+    public bool UsbStorageMonitorEnabled { get; set; } = true;
+
     [System.Text.Json.Serialization.JsonPropertyName("capsule_position")]
     public double CapsulePosition { get; set; } = 1;
 

@@ -203,7 +203,9 @@ internal sealed class TaskbarCapsule : System.Windows.Controls.UserControl, IDis
             layers.Cursor = Cursors.Hand;
             layers.Focusable = true;
             System.Windows.Automation.AutomationProperties.SetName(layers, $"展开设备堆叠，共 {ordered.Count} 台设备");
-            layers.ToolTip = $"单击展开设备\n{ordered[0].SummaryLine}";
+            layers.ToolTip = ordered.Count == 1
+                ? $"单击查看详情\n{ordered[0].SummaryLine}"
+                : $"单击展开设备\n{ordered[0].SummaryLine}";
             var stackCanvas = new Canvas { Width = stackWidth, Height = RowHeight, ClipToBounds = true };
             layers.Children.Add(stackCanvas);
             for (int index = ordered.Count - 1; index > 0; index--)
@@ -225,7 +227,17 @@ internal sealed class TaskbarCapsule : System.Windows.Controls.UserControl, IDis
             {
                 if (_dragged) return;
                 e.Handled = true;
-                ToggleExpanded();
+                if (ShouldOpenCollapsedDetails(ordered.Count))
+                {
+                    var anchor = PresentationSource.FromVisual(front) == null
+                        ? new Point()
+                        : front.PointToScreen(new Point(front.ActualWidth / 2, front.ActualHeight / 2));
+                    _openDetails(ordered[0], anchor.X, anchor.Y);
+                }
+                else
+                {
+                    ToggleExpanded();
+                }
             };
             layers.PreviewKeyDown += (_, e) =>
             {
@@ -252,6 +264,8 @@ internal sealed class TaskbarCapsule : System.Windows.Controls.UserControl, IDis
     internal static double CalculateStackCapsuleX(int index) => 3 + Math.Max(0, index) * StackPitch;
 
     internal static double CalculateStackWidth(int count) => count <= 0 ? 0 : CapsulePitch + (count - 1) * StackPitch;
+
+    internal static bool ShouldOpenCollapsedDetails(int count) => count <= 1;
 
     internal static double EaseTransitionProgress(double progress)
     {

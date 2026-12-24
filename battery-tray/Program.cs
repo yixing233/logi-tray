@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
+using System.Text;
 using System.Threading;
 using System.Windows;
 using System.Windows.Threading;
@@ -18,6 +20,7 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        bool enableRefreshDiagnostics = args.Contains("--diag-refresh", StringComparer.Ordinal);
         if (args.Length > 0)
         {
             // 命令行模式下强制 UTF-8 输出。
@@ -45,6 +48,8 @@ internal static class Program
                     return AtkDiagnostics.Run();
                 case "--diag-mchose":
                     return MchoseDiagnostics.Run(args.Length > 1 && args[1] == "watch");
+                case "--diag-refresh":
+                    break;
                 case "--check-update":
                     return CheckUpdate();
                 case "--show-details":
@@ -66,8 +71,10 @@ internal static class Program
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
 
         AppIdentity.MigrateLegacyData();
+        using var refreshDiagnostics = enableRefreshDiagnostics ? RefreshDiagnostics.Enable() : null;
         bool configExisted = System.IO.File.Exists(BatterySettings.ConfigPath);
         var settings = BatterySettings.Load();
+        DeviceReader.Configure(settings);
         if (AutoStartService.ConsumeInstallerChoice() is bool selectedAutostart)
         {
             settings.Autostart = selectedAutostart;
@@ -108,6 +115,7 @@ internal static class Program
         AppIdentity.MigrateLegacyData();
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         var settings = BatterySettings.Load();
+        DeviceReader.Configure(settings);
         ThemeService.SetThemeMode(settings.ThemeMode);
         ThemeService.SetMaterial(settings.Material);
 
@@ -129,6 +137,7 @@ internal static class Program
         AppIdentity.MigrateLegacyData();
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         var settings = BatterySettings.Load();
+        DeviceReader.Configure(settings);
         ThemeService.SetThemeMode(settings.ThemeMode);
         ThemeService.SetMaterial(settings.Material);
 
@@ -149,6 +158,7 @@ internal static class Program
         Console.WriteLine("  battery-tray.exe --diag-atk     诊断 ATK 设备（打印原始收发字节）");
         Console.WriteLine("  battery-tray.exe --diag-mchose  诊断迈从设备（打印原始收发字节）");
         Console.WriteLine("  battery-tray.exe --diag-mchose watch  持续采样，用于确认充电状态字节");
+        Console.WriteLine("  battery-tray.exe --diag-refresh  启动托盘并写入刷新性能诊断日志");
         Console.WriteLine("  battery-tray.exe --check-update 检查更新（打印本版资产版本号与比较结果）");
         Console.WriteLine("  battery-tray.exe --test-protocols  运行协议解析层自检（无需硬件）");
         Console.WriteLine("  battery-tray.exe --show-details    直接打开设备电量窗口");
@@ -161,6 +171,7 @@ internal static class Program
     private static int ListDevices()
     {
         AppIdentity.MigrateLegacyData();
+        DeviceReader.Configure(BatterySettings.Load());
         var readings = DeviceReader.ReadAll();
 
         Console.WriteLine();
@@ -290,17 +301,23 @@ internal sealed class TrayContext : IDisposable
     private readonly DeviceRefresh _refresh;
     private bool _detailsPending;
     private bool _openingSettings;
+    private bool _openingUsbStorage;
     private readonly BatterySettings _settings;
     private readonly Application _app;
     private readonly DeviceEventMonitor _deviceEvents;
 
     private List<DeviceReading> _readings = new();
     private System.Drawing.Icon? _currentIcon;
+    private string? _iconSignature;
+    private string? _tooltipText;
+    private DateTimeOffset? _lastReadingsChangeAt;
     private bool _dark;
     private bool _exiting;
     private bool _disposed;
     private DeviceCardWindow? _deviceCard;
     private BatterySettingsWindow? _settingsWindow;
+    private UsbStorageWindow? _usbStorageWindow;
+    private System.Windows.Forms.ToolStripMenuItem? _usbStorageMenuItem;
     private TaskbarCapsule? _capsules;
 
     /// <summary>各设备上次已通知的电量，用于避免同一电量反复提醒。</summary>
@@ -428,6 +445,12 @@ internal sealed class TrayContext : IDisposable
             devicesMenu.Enabled = devicesMenu.DropDownItems.Count > 0;
         };
         menu.Items.Add(devicesMenu);
+        _usbStorageMenuItem = new System.Windows.Forms.ToolStripMenuItem(
+            "USB 存储监控", null, (_, _) => ShowUsbStorage())
+        {
+            Visible = _settings.UsbStorageMonitorEnabled,
+        };
+        menu.Items.Add(_usbStorageMenuItem);
         menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem(
             "立即刷新", null, (_, _) => Refresh()));
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
@@ -475,9 +498,13 @@ internal sealed class TrayContext : IDisposable
     private void ApplyReadings(List<DeviceReading> readings)
     {
         if (_exiting || _disposed) return;
+        var started = Stopwatch.StartNew();
         try
         {
+            bool changed = !HaveSameRefreshState(_readings, readings);
+            if (changed) _lastReadingsChangeAt = DateTimeOffset.UtcNow;
             _readings = readings;
+            UpdateRefreshSchedule();
             UpdateIcon();
             UpdateTooltip();
             CheckNotifications();
@@ -485,6 +512,13 @@ internal sealed class TrayContext : IDisposable
 
             if (_deviceCard is { IsVisible: true } card) card.UpdateData(_readings);
             _settingsWindow?.UpdateDevices(_readings);
+            RefreshDiagnostics.SnapshotPublished(
+                0,
+                "poll",
+                started.Elapsed,
+                readings.Count,
+                changed ? readings.Count : 0,
+                complete: true);
         }
         catch (Exception ex)
         {
@@ -492,15 +526,74 @@ internal sealed class TrayContext : IDisposable
         }
     }
 
+    private void UpdateRefreshSchedule()
+    {
+        TimeSpan? sinceChange = _lastReadingsChangeAt is { } changedAt
+            ? DateTimeOffset.UtcNow - changedAt
+            : null;
+        var activity = new RefreshActivity(
+            HasChargingDevices: _readings.Any(r => r.IsOnline && r.IsCharging),
+            HasRetryingDevices: _readings.Any(r => r.IsRetrying),
+            IsInspecting: (_deviceCard?.IsVisible == true) || (_settingsWindow?.IsVisible == true),
+            SinceLastChange: sinceChange);
+        _timer.Interval = RefreshScheduler.NextDelay(
+            _settings.Interval, activity, _settings.AdaptiveRefreshEnabled);
+        RefreshDiagnostics.ScheduleUpdated(0, "tray", "snapshot", _timer.Interval);
+    }
+
+    private static bool HaveSameRefreshState(IReadOnlyList<DeviceReading> left, IReadOnlyList<DeviceReading> right)
+    {
+        if (left.Count != right.Count) return false;
+        for (int i = 0; i < left.Count; i++)
+        {
+            var a = left[i];
+            var b = right[i];
+            if (!StringComparer.Ordinal.Equals(a.Key, b.Key) ||
+                a.IsOnline != b.IsOnline || a.Percent != b.Percent ||
+                a.IsCharging != b.IsCharging || a.ChargeStateKnown != b.ChargeStateKnown ||
+                !StringComparer.Ordinal.Equals(a.StatusText, b.StatusText)) return false;
+        }
+        return true;
+    }
+
     private void UpdateIcon()
     {
+        long rotationEpoch = _settings.TrayDisplayMode == "kind"
+            ? Environment.TickCount64 / 15000
+            : -1;
+        string signature = BuildIconSignature(_readings, _dark, _settings.TrayDisplayMode,
+            _settings.LowThreshold, rotationEpoch);
+        if (_currentIcon != null && signature == _iconSignature) return;
+
         var icon = TrayIconRenderer.Render(_readings, _dark, _settings.TrayDisplayMode, _settings.LowThreshold);
 
         // 先赋值再销毁旧图标：顺序反了会出现瞬间无图标
         var previous = _currentIcon;
         _currentIcon = icon;
+        _iconSignature = signature;
         _tray.Icon = icon;
         previous?.Dispose();
+    }
+
+    private static string BuildIconSignature(IReadOnlyList<DeviceReading> readings, bool dark,
+        string displayMode, int lowThreshold, long rotationEpoch)
+    {
+        var signature = new StringBuilder(64 + readings.Count * 30);
+        signature.Append(dark ? 'D' : 'L')
+            .Append('|').Append(displayMode)
+            .Append('|').Append(lowThreshold)
+            .Append('|').Append(rotationEpoch)
+            .Append('|').Append(readings.Count);
+        foreach (var reading in readings)
+        {
+            signature.Append('|')
+                .Append(reading.IsOnline ? '1' : '0')
+                .Append(':').Append(reading.DisplayPercent)
+                .Append(':').Append(reading.Percent)
+                .Append(':').Append(reading.IsCharging ? '1' : '0')
+                .Append(':').Append((int)reading.Kind);
+        }
+        return signature.ToString();
     }
 
     private void SyncCapsules()
@@ -532,7 +625,10 @@ internal sealed class TrayContext : IDisposable
         var lines = _readings.OrderBy(r => r.DisplayPercent >= 0 ? r.DisplayPercent : int.MaxValue)
             .Select(r => r.SummaryLine);
         string text = _readings.Count == 0 ? "battery-tray · 未检测到设备" : "battery-tray\n" + string.Join("\n", lines);
-        _tray.Text = text.Length > 120 ? text[..120] : text;
+        text = text.Length > 120 ? text[..120] : text;
+        if (text == _tooltipText) return;
+        _tray.Text = text;
+        _tooltipText = text;
     }
 
     /// <summary>
@@ -613,6 +709,7 @@ internal sealed class TrayContext : IDisposable
     {
         if (_exiting || _disposed) return;
         _dark = ResolveDark();
+        UpdateRefreshSchedule();
         UpdateIcon();
         UpdateTooltip();
     }
@@ -695,7 +792,11 @@ internal sealed class TrayContext : IDisposable
                 _dark = ResolveDark();
                 ThemeService.SetThemeMode(_settings.ThemeMode);
                 ThemeService.SetMaterial(_settings.Material);
-                _timer.Interval = TimeSpan.FromSeconds(Math.Max(5, _settings.Interval));
+                DeviceReader.Configure(_settings);
+                if (_usbStorageMenuItem != null)
+                    _usbStorageMenuItem.Visible = _settings.UsbStorageMonitorEnabled;
+                if (!_settings.UsbStorageMonitorEnabled) _usbStorageWindow?.Close();
+                UpdateRefreshSchedule();
                 SyncCapsules();
                 Refresh();
             };
@@ -703,6 +804,27 @@ internal sealed class TrayContext : IDisposable
             _settingsWindow?.Activate();
         }
         finally { _openingSettings = false; }
+    }
+
+    private void ShowUsbStorage()
+    {
+        if (_exiting || _disposed || _openingUsbStorage || !_settings.UsbStorageMonitorEnabled) return;
+        if (_usbStorageWindow != null)
+        {
+            if (!_usbStorageWindow.IsVisible) _usbStorageWindow.Show();
+            _usbStorageWindow.Activate();
+            return;
+        }
+
+        _openingUsbStorage = true;
+        try
+        {
+            _usbStorageWindow = new UsbStorageWindow();
+            _usbStorageWindow.Closed += (_, _) => _usbStorageWindow = null;
+            _usbStorageWindow.Show();
+            _usbStorageWindow.Activate();
+        }
+        finally { _openingUsbStorage = false; }
     }
 
     internal void ExitApp()
@@ -715,6 +837,7 @@ internal sealed class TrayContext : IDisposable
         _timer.Stop();
         _tray.Visible = false;
         _settingsWindow?.Close();
+        _usbStorageWindow?.Close();
         _capsules?.Dispose();
         _deviceCard?.Close();
         _app.Shutdown();
@@ -734,5 +857,6 @@ internal sealed class TrayContext : IDisposable
         _currentIcon?.Dispose();
         _capsules?.Dispose();
         _deviceCard?.Close();
+        _usbStorageWindow?.Close();
     }
 }

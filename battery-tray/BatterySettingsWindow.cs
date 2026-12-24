@@ -50,6 +50,9 @@ public sealed class BatterySettingsWindow : Window
     private CheckBox _quietToggle = null!;
     private CheckBox _fullscreenToggle = null!;
     private CheckBox _chargeCompleteToggle = null!;
+    private CheckBox _adaptiveRefreshToggle = null!;
+    private CheckBox _usbStorageMonitorToggle = null!;
+    private CheckBox _bluetoothChargeStateToggle = null!;
     private string _trayMode;
     private int _cooldownMinutes;
     private readonly List<(CheckBox box, string key, TextBlock model, TextBlock level)> _pinnedBoxes = new();
@@ -329,6 +332,7 @@ public sealed class BatterySettingsWindow : Window
                 ThemeService.SetMaterial(material);
             });
         _capsuleToggle = CreateToggle(_settings.TaskbarCapsules);
+        _usbStorageMonitorToggle = CreateToggle(_settings.UsbStorageMonitorEnabled);
         var trayModes = CreateSegments("托盘图标", _trayMode,
             [("lowest", "最低电量"), ("kind", "按类型轮换"), ("alert", "仅异常提醒")],
             mode => _trayMode = mode);
@@ -338,16 +342,25 @@ public sealed class BatterySettingsWindow : Window
             CreateToggleRow("显示设备电量胶囊", _capsuleToggle, "点击任务栏堆叠即可展开，点击设备查看详情。点击外侧可收起堆叠。"));
         var trayDisplay = WrapGroupInCard(CreateGroupHeader("托盘与胶囊显示"),
             CreateChoiceRow("托盘图标", trayModes, hint: "最低电量：显示电量最低的在线设备。按类型轮换：轮换显示鼠标、键盘和耳机。仅异常提醒：电量正常时显示对勾。"),
+            CreateDivider(),
+            CreateToggleRow("启用 USB 存储监控", _usbStorageMonitorToggle,
+                "在托盘菜单显示入口。窗口打开时每秒采样 USB 磁盘读写活动。"),
             CreateDivider(), _deviceChoices);
 
         _autostartToggle = CreateToggle(AutoStartService.IsEnabled());
         _autostartToggle.IsEnabled = !AppIdentity.IsDevelopment;
         var startup = CreateToggleRow("开机自动启动", _autostartToggle);
+        _adaptiveRefreshToggle = CreateToggle(_settings.AdaptiveRefreshEnabled);
+        var adaptiveRefresh = CreateToggleRow("自适应后台刷新", _adaptiveRefreshToggle,
+            "设备充电、状态变化或打开详情时缩短轮询间隔。关闭后使用上方设置的固定间隔。设备事件和掉读重试仍会即时触发。");
+        _bluetoothChargeStateToggle = CreateToggle(_settings.BluetoothChargeStateEnabled);
+        var bluetoothChargeState = CreateToggleRow("读取蓝牙充电状态", _bluetoothChargeStateToggle,
+            "从支持标准 Battery Power State 特征的 BLE 设备读取充电状态。关闭后仍会读取电量。");
         var intervalLabel = new TextBlock { Text = "后台刷新间隔", VerticalAlignment = VerticalAlignment.Center }
             .WithResource(TextBlock.ForegroundProperty, "ThemeTextPrimary");
         var separator = new Border().WithResource(Border.BackgroundProperty, "ThemeCardBorder");
         var background = new Grid { Margin = new Thickness(0, 5, 0, 5) };
-        UIElement[] controls = [intervalLabel, intervals, separator, startup];
+        UIElement[] controls = [intervalLabel, intervals, adaptiveRefresh, bluetoothChargeState, separator, startup];
         foreach (var control in controls) background.Children.Add(control);
         var general = WrapInCard(background);
         var page = new Grid();
@@ -1007,6 +1020,9 @@ public sealed class BatterySettingsWindow : Window
         _settings.ThemeMode = _themeMode;
         _settings.Material = _material;
         _settings.TaskbarCapsules = _capsuleToggle.IsChecked == true;
+        _settings.AdaptiveRefreshEnabled = _adaptiveRefreshToggle.IsChecked == true;
+        _settings.BluetoothChargeStateEnabled = _bluetoothChargeStateToggle.IsChecked == true;
+        _settings.UsbStorageMonitorEnabled = _usbStorageMonitorToggle.IsChecked == true;
         _settings.NotifyCooldownMinutes = _cooldownMinutes;
         _settings.QuietHoursEnabled = _quietToggle.IsChecked == true;
         _settings.SuppressFullscreenNotifications = _fullscreenToggle.IsChecked == true;
