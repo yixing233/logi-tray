@@ -11,7 +11,7 @@
     <AssemblyName>battery-tray</AssemblyName>
     <Product>battery-tray</Product>
     <Title>battery-tray</Title>
-    <Version>1.11.0</Version>
+    <Version>1.11.1</Version>
     <RootNamespace>BatteryTray</RootNamespace>
     <StartupObject>BatteryTray.Program</StartupObject>
     <ApplicationIcon>app.ico</ApplicationIcon>

@@ -27,7 +27,7 @@ Windows 多品牌无线设备电量托盘工具，支持鼠标、键盘与耳机
 - 主题可选跟随系统、浅色、深色。设置窗口与设备详情卡片的材质可选纯色、Mica 或亚克力。点击选项即可预览，取消时恢复原外观。
 - 电量胶囊以子窗口嵌入 Windows 主任务栏，显示设备类型图标和电量，悬停查看名称。默认堆叠在右侧托盘左边，最低电量的在线设备位于最前层，其他层向右错位露出。可在托盘右键菜单或设置中固定设备，固定项优先显示。只有一台设备时，点击胶囊直接打开详情。多台设备时，点击折叠胶囊先向左展开堆叠，再点击对应设备查看详情。点击外侧或在右键菜单选择“收起堆叠”即可收起。设备较多时可用滚轮横向滚动。
 - 最近 3 分钟内在线的设备首次掉读时，胶囊、普通托盘和详情卡片以灰色保留上次电量，约 2 秒后自动复查。期间不写入电量样本、不触发提醒。设备明确报告休眠、断开，或复查仍无响应时，当前电量显示 `--`，可在卡片查看上次电量和采集时间。
-- 应用内检查更新选择 `battery-tray-v<版本>-setup.msi`，兼容之前的 EXE 安装包，忽略旧应用安装包。
+- 应用内检查更新识别 `battery-tray-v<版本>-setup.exe` 和旧版 MSI 安装包，忽略其它应用的安装包。
 - 已确认没有电池的 ATK RS 63 Air（`373B:126B`）会被排除。
 
 续航预测使用最近连续放电段，至少积累 30 分钟、三个样本并观察到电量下降后才显示。充电、离线、未知充电状态、电量回升或超过 10 分钟的采样间断都会重新积累。悬停预测置信度旁的信息按钮可查看放电时长与实际降幅。
@@ -76,27 +76,19 @@ Windows 多品牌无线设备电量托盘工具，支持鼠标、键盘与耳机
 
 运行环境：Windows 10 / 11 x64，以及 [.NET Desktop Runtime 8.0 x64](https://dotnet.microsoft.com/zh-cn/download/dotnet/8.0)。安装器会检查运行时，安装到当前用户目录，无需管理员权限。
 
-当前源码版本为 **1.11.0**，本地安装包为 `release/battery-tray-v1.11.0-setup.msi`。双击 MSI 通过 Windows Installer 安装；源码打包与线上发布分别执行，线上版本见 [Releases](https://github.com/yixing233/logi-tray/releases)。
+当前源码版本为 **1.11.1**，本地安装包为 `release/battery-tray-v1.11.1-setup.exe`，双击即可启动 NSIS 安装向导。线上版本见 [Releases](https://github.com/yixing233/logi-tray/releases)。
 
-安装向导在“目标文件夹”之后提供“安装选项”页，可分别选择“开机自动启动 battery-tray”和“创建桌面快捷方式”。全新安装默认不勾选；升级时读取现有自启状态和上次桌面快捷方式选择。开始菜单入口自动创建，修复会保留选择。安装时的自启选择会在下次运行时同步到应用设置，优先于旧配置中的自启值。
+安装向导提供“开机自动启动 battery-tray”和“创建桌面快捷方式”两个选项。全新安装默认不勾选，升级或重新安装时沿用上次的选择。安装器会创建开始菜单入口，并在应用下次运行时同步自启设置。
 
 新安装的默认程序目录是 `%LOCALAPPDATA%\Programs\battery-tray`，数据目录是 `%LOCALAPPDATA%\battery-tray`。
 
 安装完成页可选择立即启动程序，默认勾选；该次启动会尝试将当前程序的托盘图标显示到任务栏，系统未采纳时仍可从折叠区找到。静默安装只部署文件，不启动窗口。
 
-从 multi-tray 升级时：
+从 battery-tray MSI 升级时，运行新的 `setup.exe`。安装器会先注销并卸载旧 MSI，再沿用原安装位置部署新版，保留配置与电量记录。旧 MSI 卸载失败时，向导会显示错误和诊断日志位置。
 
-请手动运行 MSI 安装包。旧版更新检查按 `multi-tray` 文件名寻找安装包，这次更名需要手动升级一次；后续由 battery-tray 内的更新检查继续获取新版。
-
-1. MSI 安装到新的 `battery-tray` 目录，使用 Windows Installer 管理升级、修复和卸载。
-2. 安装前退出旧应用；安装时清理旧程序文件、卸载登记和旧快捷方式。未知用户文件保留。
-3. 首次运行会把 `%LOCALAPPDATA%\multi-tray` 中的 `settings.json` 与 `battery-history.json` 复制到新数据目录。
-4. 已有的新配置优先，旧数据文件保留；安装向导中的自启选择会同步到新配置，并清理旧开机自启项。
-5. 单实例互斥体沿用旧值，避免新旧应用同时争抢 HID 接收器。
+从旧名称 multi-tray 升级时，先从托盘退出旧应用，再手动运行 `setup.exe`。首次启动会从 `%LOCALAPPDATA%\multi-tray` 复制尚未迁移的设置和电量记录。可在 Windows 设置中卸载旧应用。
 
 卸载通过 Windows「设置 → 应用」或开始菜单的卸载入口完成，配置与电量记录保留。
-
-1.8.1 使用系统安装服务完成文件写入和卸载登记，解决旧 Inno 安装包在创建临时目录及覆盖 `unins000.exe` 时的拒绝访问问题。安装路径会保存，以便后续修复和升级沿用。
 
 ## 设备支持
 
@@ -191,22 +183,22 @@ assets/        README 图标与截图
 
 ## 打包
 
-安装 WiX Toolset 4.0.6 后执行：
+安装 [NSIS 3](https://nsis.sourceforge.io/Download)。使用便携版时，将 `MAKENSIS_PATH` 指向 `makensis.exe`，或将 NSIS 解压到 `release/nsis`。随后执行：
 
 ```powershell
-dotnet tool install wix --version 4.0.6 --tool-path release/wix
 python tools/package_release.py
 ```
 
-脚本读取主工程版本，发布到全新的临时目录，运行协议与原生电量自检，自动准备 WiX UI 与运行时检测扩展，再产出唯一的 `release/battery-tray-v<版本>-setup.msi`。旧构建目录里的程序不会混入安装包。
+脚本读取主工程版本，在新的临时目录执行发布与协议、电量自检，生成 `release/battery-tray-v<版本>-setup.exe`。
 
-真实安装验证：
+安装与迁移验证需要 WiX Toolset 4.0.6 生成独立的旧 MSI 测试包：
 
 ```powershell
-python tools/verify_msi.py release/battery-tray-v1.11.0-setup.msi
+dotnet tool install wix --version 4.0.6 --tool-path release/wix
+python tools/verify_nsis.py
 ```
 
-验证工具使用独立产品标识、组件、注册表项、启动项、桌面快捷方式和用户目录，测试安装、升级、损坏文件修复、选项开启与关闭、旧文件清理和卸载。安装完成后的启动动作用隔离目录中的测试程序验证路径和参数；当前安装和旧版卸载登记保持不变，设置与旧版电量记录通过哈希核对。测试日志保存在 `release/msi-verification-*`。
+验证工具使用独立的安装标识、目录、注册表项和快捷方式，检查首次安装、重新安装、MSI 迁移、卸载和数据保留。测试日志保存在 `release/nsis-verification-*`。如需验证旧 MSI 打包流程，可传入 `python tools/package_release.py --msi`。
 
 图标源文件为 `battery-tray/app.svg`。先运行 `python -m pip install -r tools/requirements-icons.txt`，再通过 `python tools/make_battery_icon.py` 生成透明 PNG、多尺寸 ICO 与 README 图标。本地打包不会上传或修改线上发布。
 
